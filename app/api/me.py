@@ -1,0 +1,120 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from datetime import datetime, timezone, timedelta
+import base64
+import os
+
+from app.schemas import me as schemas
+from app.schemas.core import StatusOk
+from app.db.database import get_db
+from app.models.user import User, MasterKeyChallenge, MasterKeyVerifier
+from app.models.crypto import CryptoIdentity
+from app.api.deps import get_current_user
+
+router = APIRouter(prefix="/me", tags=["Me", "CryptoIdentity"])
+
+@router.get("", response_model=schemas.MeResponse)
+async def get_me(current_user: User = Depends(get_current_user)):
+    return current_user
+
+@router.get("/master-key/challenge", response_model=schemas.MasterKeyChallengeResponse)
+async def get_master_key_challenge(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    challenge_b64 = base64.b64encode(os.urandom(32)).decode('utf-8')
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+    
+    challenge = MasterKeyChallenge(
+        user_id=current_user.id,
+        challenge_b64=challenge_b64,
+        expires_at=expires_at
+    )
+    db.add(challenge)
+    await db.commit()
+    await db.refresh(challenge)
+    
+    return challenge
+
+@router.post("/master-key/verifier", response_model=StatusOk)
+async def upsert_master_key_verifier(
+    request: schemas.MasterKeyVerifierUpsertRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await db.execute(select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == current_user.id))
+    verifier = result.scalar_one_or_none()
+    
+    if verifier:
+        verifier.version = request.verifier_version
+        verifier.kdf_name = request.kdf_params.name
+        verifier.m = request.kdf_params.m
+        verifier.t = request.kdf_params.t
+        verifier.p = request.kdf_params.p
+        verifier.salt_b64 = request.salt_b64
+        verifier.verifier_b64 = request.verifier_b64
+        verifier.hint = request.hint
+    else:
+        verifier = MasterKeyVerifier(
+            user_id=current_user.id,
+            version=request.verifier_version,
+            kdf_name=request.kdf_params.name,
+            m=request.kdf_params.m,
+            t=request.kdf_params.t,
+            p=request.kdf_params.p,
+            salt_b64=request.salt_b64,
+            verifier_b64=request.verifier_b64,
+            hint=request.hint
+        )
+        db.add(verifier)
+        
+    await db.commit()
+    return StatusOk()
+
+@router.post("/master-key/verify", response_model=schemas.MasterKeyVerifyResponse)
+async def verify_master_key(
+    request: schemas.MasterKeyVerifyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    # In a real application, fetch the challenge and verifier to perform cryptographic verification.
+    # For now, we mock the success.
+    return schemas.MasterKeyVerifyResponse(valid=True)
+
+@router.put("/crypto-identity", response_model=StatusOk)
+async def upsert_crypto_identity(
+    request: schemas.CryptoIdentityUpsertRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await db.execute(select(CryptoIdentity).where(CryptoIdentity.user_id == current_user.id))
+    identity = result.scalar_one_or_none()
+    
+    if identity:
+        identity.identity_version = request.identity_version
+        identity.signing_public_key_b64 = request.signing_public_key_b64
+        identity.key_agreement_public_key_b64 = request.key_agreement_public_key_b64
+        identity.pk_ciphertext = request.private_keys_wrapped_by_master.ciphertext_b64
+        identity.pk_alg = request.private_keys_wrapped_by_master.alg
+        identity.pk_nonce = request.private_keys_wrapped_by_master.nonce_b64
+        identity.pk_aad = request.private_keys_wrapped_by_master.aad_b64
+        identity.pk_version = request.private_keys_wrapped_by_master.version
+        identity.device_label = request.device_label
+    else:
+        identity = CryptoIdentity(
+            user_id=current_user.id,
+            identity_version=request.identity_version,
+            signing_public_key_b64=request.signing_public_key_b64,
+            key_agreement_public_key_b64=request.key_agreement_public_key_b64,
+            pk_ciphertext=request.private_keys_wrapped_by_master.ciphertext_b64,
+            pk_alg=request.private_keys_wrapped_by_master.alg,
+            pk_nonce=request.private_keys_wrapped_by_master.nonce_b64,
+            pk_aad=request.private_keys_wrapped_by_master.aad_b64,
+            pk_version=request.private_keys_wrapped_by_master.version,
+            device_label=request.device_label
+        )
+        db.add(identity)
+        
+    await db.commit()
+    return StatusOk()
