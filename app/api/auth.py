@@ -1,9 +1,11 @@
 import asyncio
 from typing import Any
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from jose import jwt, JWTError
 from requests_oauthlib import OAuth2Session
 
 from app.schemas import auth as schemas
@@ -11,7 +13,7 @@ from app.schemas.core import StatusOk
 from app.db.database import get_db
 from app.core.config import settings
 from app.core.security import create_access_token, create_refresh_token
-from app.models.user import User, OAuthAccount
+from app.models.user import User, OAuthAccount, RefreshToken
 from app.api.deps import get_current_user
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
@@ -140,6 +142,33 @@ async def get_oauth_providers():
     return schemas.OAuthProvidersResponse(providers=providers)
 
 
+async def _create_token_pair(user: User, db: AsyncSession) -> tuple[str, str, int]:
+    """Create an access token + refresh token pair and persist the refresh token jti."""
+    access_token = create_access_token(
+        subject=str(user.id), token_version=user.token_version
+    )
+    refresh_token_str, jti = create_refresh_token(subject=str(user.id))
+
+    # Decode to get expiry for storage
+    payload = jwt.decode(
+        refresh_token_str,
+        settings.SECRET_KEY,
+        algorithms=[settings.ALGORITHM],
+    )
+    expires_at = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+
+    # Store refresh token in database for revocation checks
+    rt = RefreshToken(
+        jti=jti,
+        user_id=user.id,
+        expires_at=expires_at,
+    )
+    db.add(rt)
+    await db.commit()
+
+    return access_token, refresh_token_str, settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+
+
 @router.post("/oauth/callback", response_model=schemas.OAuthCallbackResponse)
 async def oauth_callback(
     request: schemas.OAuthCallbackRequest, db: AsyncSession = Depends(get_db)
@@ -212,30 +241,128 @@ async def oauth_callback(
         result = await db.execute(select(User).where(User.id == oauth_acc.user_id))
         user = result.scalar_one()
 
-    access_token = create_access_token(
-        subject=str(user.id), token_version=user.token_version
-    )
-    refresh_token = create_refresh_token(subject=str(user.id))
+    access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
 
     return schemas.OAuthCallbackResponse(
         access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        refresh_token=refresh_token_str,
+        expires_in=expires_in,
         user=user,
         onboarding_required=onboarding_required,
     )
 
 
 @router.post("/refresh", response_model=schemas.RefreshTokenResponse)
-async def refresh_token(request: schemas.RefreshTokenRequest):
-    # In reality, verify the refresh token. For now, this is a mock.
-    access_token = create_access_token(subject="mock_subject")
+async def refresh_token(
+    request: schemas.RefreshTokenRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        payload = jwt.decode(
+            request.refresh_token,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+        )
+    except JWTError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error": {
+                    "code": "invalid_token",
+                    "message": "Invalid or expired refresh token",
+                }
+            },
+        )
+
+    # Verify it's a refresh token
+    if payload.get("type") != "refresh":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error": {"code": "invalid_token", "message": "Invalid token type"}
+            },
+        )
+
+    jti = payload.get("jti")
+    sub = payload.get("sub")
+    if not jti or not sub:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error": {"code": "invalid_token", "message": "Invalid token payload"}
+            },
+        )
+
+    # Check that the refresh token exists in DB and is not revoked
+    result = await db.execute(
+        select(RefreshToken).where(
+            RefreshToken.jti == jti,
+            RefreshToken.revoked_at.is_(None),
+        )
+    )
+    rt = result.scalar_one_or_none()
+
+    if not rt:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error": {
+                    "code": "token_revoked",
+                    "message": "Refresh token has been revoked",
+                }
+            },
+        )
+
+    # Revoke the old refresh token (token rotation)
+    rt.revoked_at = datetime.now(timezone.utc)
+
+    # Fetch user to validate token_version
+    result = await db.execute(select(User).where(User.id == rt.user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"error": {"code": "invalid_token", "message": "User not found"}},
+        )
+
+    # Issue new token pair
+    access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
+
     return schemas.RefreshTokenResponse(
-        access_token=access_token, expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+        access_token=access_token,
+        refresh_token=refresh_token_str,
+        expires_in=expires_in,
     )
 
 
 @router.post("/logout", response_model=StatusOk)
-async def logout(current_user: User = Depends(get_current_user)):
-    # Invalidate refresh token logic would go here
+async def logout(
+    request: schemas.LogoutRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Revoke the provided refresh token to invalidate the session."""
+    if request.refresh_token:
+        try:
+            payload = jwt.decode(
+                request.refresh_token,
+                settings.SECRET_KEY,
+                algorithms=[settings.ALGORITHM],
+            )
+            jti = payload.get("jti")
+            if jti:
+                result = await db.execute(
+                    select(RefreshToken).where(
+                        RefreshToken.jti == jti,
+                        RefreshToken.user_id == current_user.id,
+                        RefreshToken.revoked_at.is_(None),
+                    )
+                )
+                rt = result.scalar_one_or_none()
+                if rt:
+                    rt.revoked_at = datetime.now(timezone.utc)
+                    await db.commit()
+        except JWTError:
+            pass  # Silently ignore invalid tokens on logout
+
     return StatusOk()
