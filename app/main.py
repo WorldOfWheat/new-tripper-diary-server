@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
-from app.api import auth, me, prekeys, objects, entries, friends, shares
+from app.api import auth, me, prekeys, objects, entries, friends, shares, admin
 from app.db.database import engine
 from app.models.base import Base
 import app.models  # ensure all models are registered
@@ -40,6 +40,7 @@ app.include_router(objects.router, prefix="/api/v1")
 app.include_router(entries.router, prefix="/api/v1")
 app.include_router(friends.router, prefix="/api/v1")
 app.include_router(shares.router, prefix="/api/v1")
+app.include_router(admin.router, prefix="/api/v1")
 
 
 @app.get("/health")

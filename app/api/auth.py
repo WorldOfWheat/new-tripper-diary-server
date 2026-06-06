@@ -212,7 +212,9 @@ async def oauth_callback(
         result = await db.execute(select(User).where(User.id == oauth_acc.user_id))
         user = result.scalar_one()
 
-    access_token = create_access_token(subject=str(user.id))
+    access_token = create_access_token(
+        subject=str(user.id), token_version=user.token_version
+    )
     refresh_token = create_refresh_token(subject=str(user.id))
 
     return schemas.OAuthCallbackResponse(
