@@ -1,54 +1,78 @@
 from pydantic import BaseModel, ConfigDict
 from uuid import UUID
 from datetime import datetime, date
-from .core import CipherEnvelope
+from typing import Literal
+from .core import CipherEnvelope, UserSummary
+
 
 class EntryPayloadObjects(BaseModel):
     text_object_id: UUID
     image_object_ids: list[UUID] = []
 
+
 class CreateEntryRequest(BaseModel):
     title: str
     starred: bool
     occurred_on: date
-    entry_key_wrapped_by_master: CipherEnvelope
-    payload_manifest_cipher: CipherEnvelope
+    visibility: Literal["private", "friends", "public"] = "private"
+    entry_key_wrapped_by_master: CipherEnvelope | None = None
+    payload_manifest_cipher: CipherEnvelope | None = None
     payload_objects: EntryPayloadObjects
+
 
 class CreateEntryResponse(BaseModel):
     entry_id: UUID
     created_at: datetime
     updated_at: datetime
 
+
 class EntryListItem(BaseModel):
     entry_id: UUID
     title: str
     starred: bool
     occurred_on: date
+    visibility: str = "private"
     created_at: datetime
     updated_at: datetime
+    owner: UserSummary | None = None
     model_config = ConfigDict(from_attributes=True)
+
 
 class EntryDetail(BaseModel):
     entry_id: UUID
     title: str
     starred: bool
     occurred_on: date
+    visibility: str = "private"
     created_at: datetime
     updated_at: datetime
-    entry_key_wrapped_by_master: CipherEnvelope
-    payload_manifest_cipher: CipherEnvelope
+    entry_key_wrapped_by_master: CipherEnvelope | None = None
+    payload_manifest_cipher: CipherEnvelope | None = None
     payload_objects: EntryPayloadObjects
+    owner: UserSummary | None = None
     model_config = ConfigDict(from_attributes=True)
+
+
+class ListEntriesParams(BaseModel):
+    from_: date | None = None
+    to: date | None = None
+    starred: bool | None = None
+    sort: str = "occurred_on_desc"
+    limit: int = 20
+    cursor: str | None = None
+
 
 class ListEntriesResponse(BaseModel):
     entries: list[EntryListItem]
     next_cursor: str | None = None
 
+
 class PatchEntryRequest(BaseModel):
     title: str | None = None
     starred: bool | None = None
     occurred_on: date | None = None
+    visibility: Literal["private", "friends", "public"] | None = None
+
 
 class ReplaceEntryPayloadRequest(BaseModel):
     entry_key_wrapped_by_master: CipherEnvelope
