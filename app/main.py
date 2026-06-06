@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
 from app.api import auth, me, prekeys, objects, entries, friends, shares, admin
+from app.core.config import settings
 from app.db.database import engine
 from app.models.base import Base
 import app.models  # ensure all models are registered
@@ -23,10 +24,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration
+# CORS configuration — restricted to origins from CORS_ORIGINS env var
+cors_origins = settings.cors_origin_list
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

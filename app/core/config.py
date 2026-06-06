@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import AnyHttpUrl
+from typing import List
 
 
 class Settings(BaseSettings):
@@ -25,7 +26,17 @@ class Settings(BaseSettings):
 
     ADMIN_EMAILS: str = ""
 
+    # CORS: comma-separated list of allowed origins (e.g. "http://localhost:3000,https://example.com")
+    CORS_ORIGINS: str = "http://localhost:3000"
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+    @property
+    def cors_origin_list(self) -> List[str]:
+        """Parse CORS_ORIGINS into a list of allowed origin strings."""
+        return [
+            origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()
+        ]
 
 
 settings = Settings()
