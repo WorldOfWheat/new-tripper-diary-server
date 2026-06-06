@@ -26,6 +26,24 @@ async def get_master_key_challenge(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    # First check if verifier exists (admin may have reset it)
+    result = await db.execute(
+        select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == current_user.id)
+    )
+    verifier = result.scalar_one_or_none()
+
+    if not verifier:
+        # No master key verifier exists (e.g., admin reset) → tell user to set up
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "error": {
+                    "code": "master_key_not_setup",
+                    "message": "Master key has not been set up",
+                }
+            },
+        )
+
     challenge_b64 = base64.b64encode(os.urandom(32)).decode("utf-8")
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
 
@@ -34,21 +52,14 @@ async def get_master_key_challenge(
     )
     db.add(challenge)
 
-    # Also fetch the verifier to return the salt and KDF params
-    result = await db.execute(
-        select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == current_user.id)
-    )
-    verifier = result.scalar_one_or_none()
-
     await db.commit()
     await db.refresh(challenge)
 
     resp = schemas.MasterKeyChallengeResponse.model_validate(challenge)
-    if verifier:
-        resp.salt_b64 = verifier.salt_b64
-        resp.kdf_m = verifier.m
-        resp.kdf_t = verifier.t
-        resp.kdf_p = verifier.p
+    resp.salt_b64 = verifier.salt_b64
+    resp.kdf_m = verifier.m
+    resp.kdf_t = verifier.t
+    resp.kdf_p = verifier.p
 
     return resp
 

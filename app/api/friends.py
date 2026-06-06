@@ -64,7 +64,10 @@ async def list_incoming_friend_requests(
     stmt = (
         select(FriendRequest, User)
         .join(User, FriendRequest.from_user_id == User.id)
-        .where(FriendRequest.to_user_id == current_user.id)
+        .where(
+            FriendRequest.to_user_id == current_user.id,
+            FriendRequest.status == "pending",
+        )
         .limit(limit)
     )
     result = await db.execute(stmt)
@@ -128,6 +131,37 @@ async def list_handshake_messages(
         )
 
     return schemas.ListHandshakeMessagesResponse(messages=items)
+
+
+@router.post(
+    "/requests/{friend_request_id}/handshake-messages",
+    response_model=schemas.PostHandshakeMessageResponse,
+)
+async def post_handshake_message(
+    friend_request_id: UUID,
+    request: schemas.PostHandshakeMessageRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Post a reply handshake message for a friend request (relayed through server)."""
+    msg = HandshakeMessage(
+        friend_request_id=friend_request_id,
+        sender_id=current_user.id,
+        type=request.handshake_message.type,
+        sender_identity_version=request.handshake_message.sender_identity_version,
+        sender_ephemeral_public_key_b64=request.handshake_message.sender_ephemeral_public_key_b64,
+        payload_ciphertext=request.handshake_message.payload_cipher.ciphertext_b64,
+        payload_alg=request.handshake_message.payload_cipher.alg,
+        payload_nonce=request.handshake_message.payload_cipher.nonce_b64,
+        payload_aad=request.handshake_message.payload_cipher.aad_b64,
+        payload_version=request.handshake_message.payload_cipher.version,
+        signature_b64=request.handshake_message.signature_b64,
+    )
+    db.add(msg)
+    await db.commit()
+    return schemas.PostHandshakeMessageResponse(
+        message_id=msg.message_id, created_at=msg.created_at
+    )
 
 
 @router.post("/requests/{friend_request_id}/accept", response_model=StatusOk)
