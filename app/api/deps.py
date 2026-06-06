@@ -17,22 +17,6 @@ async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    # E2E test mode: allow X-Test-Auth-Email header for automated testing
-    test_email = request.headers.get("X-Test-Auth-Email")
-    if test_email:
-        # Find or create user by email
-        result = await db.execute(select(User).where(User.email == test_email))
-        user = result.scalar_one_or_none()
-        if not user:
-            user = User(
-                display_name=test_email.split("@")[0],
-                email=test_email,
-            )
-            db.add(user)
-            await db.commit()
-            await db.refresh(user)
-        return user
-
     if not credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
