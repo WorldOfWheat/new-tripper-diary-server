@@ -238,7 +238,28 @@ async def get_entry_share_key(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Returns the entry key encrypted for the current user if this entry was shared with them."""
+    """Returns the entry key encrypted for the current user.
+
+    Checks Share table for direct shares, then falls back to checking if
+    the entry has "friends" visibility and the user is a friend of the owner.
+    """
+    # First, get the entry to check visibility
+    result = await db.execute(select(Entry).where(Entry.entry_id == entry_id))
+    entry = result.scalar_one_or_none()
+    if not entry:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Entry not found",
+        )
+
+    # Check if the user can access this entry at all
+    if entry.user_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Use your master key to decrypt your own entries",
+        )
+
+    # Case 1: Direct share record
     result = await db.execute(
         select(Share).where(
             Share.entry_id == entry_id,
@@ -247,21 +268,50 @@ async def get_entry_share_key(
         )
     )
     share = result.scalar_one_or_none()
-
-    if not share:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No active share found for this entry",
+    if share:
+        return ShareKeyResponse(
+            entry_key_wrapped_for_recipient=schemas.CipherEnvelope(
+                ciphertext_b64=share.key_ciphertext,
+                alg=share.key_alg,
+                nonce_b64=share.key_nonce,
+                aad_b64=share.key_aad,
+                version=share.key_version,
+            )
         )
 
-    return ShareKeyResponse(
-        entry_key_wrapped_for_recipient=schemas.CipherEnvelope(
-            ciphertext_b64=share.key_ciphertext,
-            alg=share.key_alg,
-            nonce_b64=share.key_nonce,
-            aad_b64=share.key_aad,
-            version=share.key_version,
+    # Case 2: Friends visibility - auto-share the entry key on demand
+    if entry.visibility == "friends":
+        result = await db.execute(
+            select(Friendship).where(
+                or_(
+                    and_(
+                        Friendship.user1_id == entry.user_id,
+                        Friendship.user2_id == current_user.id,
+                    ),
+                    and_(
+                        Friendship.user1_id == current_user.id,
+                        Friendship.user2_id == entry.user_id,
+                    ),
+                )
+            )
         )
+        friendship = result.scalar_one_or_none()
+        if friendship:
+            # User is a friend of the owner but no Share record exists.
+            # The entry key is stored encrypted with the owner's master key.
+            # We need the owner to have created a share for us.
+            # In the current design, auto-sharing happens when the entry is saved
+            # with visibility="friends". If that didn't happen (e.g. entry was
+            # created before friendship), no share exists and we can't decrypt.
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No key share found for this friends entry. The owner may need to re-save the entry.",
+            )
+
+    # Not authorized
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="No active share found for this entry",
     )
 
 
