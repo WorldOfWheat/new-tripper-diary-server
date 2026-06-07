@@ -31,6 +31,9 @@ app = FastAPI(
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         response = await call_next(request)
+        # Skip security headers on CORS preflight responses
+        if request.method == "OPTIONS":
+            return response
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
@@ -42,19 +45,24 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "camera=(), microphone=(), geolocation=()"
         )
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        # CSP for API responses: very restrictive since this is a JSON API
+        # CSP for API responses: restrictive but no sandbox (breaks CORS preflight cookies)
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; "
             "frame-src 'none'; "
             "object-src 'none'; "
             "base-uri 'none'; "
-            "form-action 'none'; "
-            "sandbox"
+            "form-action 'none'"
         )
         return response
 
 
-# CORS configuration — restricted to origins from CORS_ORIGINS env var
+# Rate limiting (inner — only applies to actual requests)
+app.add_middleware(RateLimitMiddleware)
+
+# Security headers (inner — adds headers to all responses)
+app.add_middleware(SecurityHeadersMiddleware)
+
+# CORS middleware must be the outermost (last added) so it handles OPTIONS preflights first
 cors_origins = settings.cors_origin_list
 app.add_middleware(
     CORSMiddleware,
@@ -63,12 +71,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Security headers (after CORS so they can override if needed)
-app.add_middleware(SecurityHeadersMiddleware)
-
-# Rate limiting
-app.add_middleware(RateLimitMiddleware)
 
 # Include Routers
 app.include_router(auth.router, prefix="/api/v1")

@@ -95,9 +95,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        # Only rate-limit API routes
+        # Only rate-limit API routes; skip OPTIONS for CORS preflight
         path = request.url.path
-        if not path.startswith("/api/v1"):
+        if request.method == "OPTIONS" or not path.startswith("/api/v1"):
             return await call_next(request)
 
         max_requests, window_seconds = _get_path_limit(path)
