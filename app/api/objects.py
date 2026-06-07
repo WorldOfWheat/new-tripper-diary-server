@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_, and_
 from datetime import datetime, timezone, timedelta
 import uuid
 
@@ -8,25 +8,31 @@ from app.schemas import objects as schemas
 from app.schemas.core import StatusOk
 from app.db.database import get_db
 from app.models.user import User
-from app.models.entry import ObjectMeta
+from app.models.entry import ObjectMeta, Entry, Share
+from app.models.crypto import Friendship
 from app.api.deps import get_current_user
 from app.core.s3 import generate_presigned_url
 from app.core.config import settings
 
 router = APIRouter(prefix="/objects", tags=["Objects"])
 
+
+def _object_key(user_id: uuid.UUID, object_id: uuid.UUID) -> str:
+    return f"{user_id}/{object_id}"
+
+
 @router.post("/presign-upload", response_model=schemas.PresignUploadResponse)
 async def presign_upload(
     request: schemas.PresignUploadRequest,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
     upload_batch_id = uuid.uuid4()
     objects_response = []
-    
+
     for item in request.items:
         object_id = uuid.uuid4()
-        
+
         # Save metadata to DB
         meta = ObjectMeta(
             object_id=object_id,
@@ -35,96 +41,171 @@ async def presign_upload(
             content_type=item.content_type,
             byte_size=item.byte_size,
             checksum_sha256_b64=item.checksum_sha256_b64,
-            status="presigned"
+            status="presigned",
         )
         db.add(meta)
-        
+
         # Generate Presigned URL
-        object_key = f"{current_user.id}/{object_id}"
+        object_key = _object_key(current_user.id, object_id)
         presigned_url = generate_presigned_url(
             client_method="put_object",
             params={
                 "Bucket": settings.S3_BUCKET_NAME,
                 "Key": object_key,
-                "ContentType": item.content_type
+                "ContentType": item.content_type,
             },
-            expires_in=3600
+            expires_in=3600,
         )
-        
-        objects_response.append(schemas.PresignedUploadObject(
-            object_id=object_id,
-            kind=item.kind,
-            method="PUT",
-            upload_url=presigned_url,
-            headers={"Content-Type": item.content_type},
-            expires_at=datetime.now(timezone.utc) + timedelta(seconds=3600)
-        ))
-        
+
+        objects_response.append(
+            schemas.PresignedUploadObject(
+                object_id=object_id,
+                kind=item.kind,
+                method="PUT",
+                upload_url=presigned_url,
+                headers={"Content-Type": item.content_type},
+                expires_at=datetime.now(timezone.utc) + timedelta(seconds=3600),
+            )
+        )
+
     await db.commit()
-    
+
     return schemas.PresignUploadResponse(
-        upload_batch_id=upload_batch_id,
-        objects=objects_response
+        upload_batch_id=upload_batch_id, objects=objects_response
     )
+
 
 @router.post("/commit", response_model=StatusOk)
 async def commit_objects(
     request: schemas.CommitObjectsRequest,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
     object_ids = [obj.object_id for obj in request.objects]
-    
+
     result = await db.execute(
         select(ObjectMeta).where(
-            ObjectMeta.object_id.in_(object_ids),
-            ObjectMeta.user_id == current_user.id
+            ObjectMeta.object_id.in_(object_ids), ObjectMeta.user_id == current_user.id
         )
     )
     metas = result.scalars().all()
-    
+
     for meta in metas:
         meta.status = "committed"
-        
+
     await db.commit()
     return StatusOk()
+
 
 @router.post("/presign-download", response_model=schemas.PresignDownloadResponse)
 async def presign_download(
     request: schemas.PresignDownloadRequest,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
     object_ids = [obj.object_id for obj in request.objects]
-    
-    # Only allow downloading committed objects that belong to the user
-    # Or objects that belong to shared entries (we simplify here by just checking existence, proper E2EE E2E auth should verify sharing)
+
+    # Fetch all requested object metadata
     result = await db.execute(
-        select(ObjectMeta).where(
-            ObjectMeta.object_id.in_(object_ids)
-        )
+        select(ObjectMeta).where(ObjectMeta.object_id.in_(object_ids))
     )
     metas = result.scalars().all()
     meta_dict = {meta.object_id: meta for meta in metas}
-    
+
+    # For each requested object, verify the user has access
     downloads = []
     for item in request.objects:
-        if item.object_id in meta_dict:
-            meta = meta_dict[item.object_id]
-            object_key = f"{meta.user_id}/{meta.object_id}"
-            presigned_url = generate_presigned_url(
-                client_method="get_object",
-                params={
-                    "Bucket": settings.S3_BUCKET_NAME,
-                    "Key": object_key
-                },
-                expires_in=3600
+        meta = meta_dict.get(item.object_id)
+        if not meta:
+            continue
+
+        # Case 1: User owns the object
+        if meta.user_id == current_user.id:
+            downloads.append(_make_download(meta))
+            continue
+
+        # Case 2: Object belongs to an entry the user can access
+        # Check entries where this object is referenced (text_object_id or image_object_ids)
+        entry_result = await db.execute(
+            select(Entry).where(
+                or_(
+                    Entry.text_object_id == meta.object_id,
+                    Entry.image_object_ids.contains(str(meta.object_id)),
+                )
             )
-            downloads.append(schemas.PresignedDownload(
-                object_id=item.object_id,
-                method="GET",
-                download_url=presigned_url,
-                expires_at=datetime.now(timezone.utc) + timedelta(seconds=3600)
-            ))
-            
+        )
+        entries = entry_result.scalars().all()
+
+        allowed = False
+        for entry in entries:
+            if _can_access_entry(entry, current_user.id, db):
+                allowed = True
+                break
+
+        if allowed:
+            downloads.append(_make_download(meta))
+
     return schemas.PresignDownloadResponse(downloads=downloads)
+
+
+def _make_download(meta: ObjectMeta) -> schemas.PresignedDownload:
+    """Generate a presigned download URL for an object."""
+    object_key = _object_key(meta.user_id, meta.object_id)
+    presigned_url = generate_presigned_url(
+        client_method="get_object",
+        params={"Bucket": settings.S3_BUCKET_NAME, "Key": object_key},
+        expires_in=3600,
+    )
+    return schemas.PresignedDownload(
+        object_id=meta.object_id,
+        method="GET",
+        download_url=presigned_url,
+        expires_at=datetime.now(timezone.utc) + timedelta(seconds=3600),
+    )
+
+
+async def _can_access_entry(
+    entry: Entry, current_user_id: uuid.UUID, db: AsyncSession
+) -> bool:
+    """Check if a user can access an entry's objects based on visibility and sharing."""
+    # Own entry
+    if entry.user_id == current_user_id:
+        return True
+
+    # Public entries are accessible by anyone authenticated
+    if entry.visibility == "public":
+        return True
+
+    # Friends-only entries: check if current user is a friend of the entry owner
+    if entry.visibility == "friends":
+        result = await db.execute(
+            select(Friendship).where(
+                or_(
+                    and_(
+                        Friendship.user1_id == entry.user_id,
+                        Friendship.user2_id == current_user_id,
+                    ),
+                    and_(
+                        Friendship.user1_id == current_user_id,
+                        Friendship.user2_id == entry.user_id,
+                    ),
+                )
+            )
+        )
+        friendship = result.scalar_one_or_none()
+        if friendship:
+            return True
+
+    # Check if entry is shared with the user via the Share table
+    result = await db.execute(
+        select(Share).where(
+            Share.entry_id == entry.entry_id,
+            Share.to_user_id == current_user_id,
+            Share.revoked_at.is_(None),
+        )
+    )
+    share = result.scalar_one_or_none()
+    if share:
+        return True
+
+    return False
