@@ -1,5 +1,4 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import AnyHttpUrl
 from typing import List
 
 
@@ -25,6 +24,9 @@ class Settings(BaseSettings):
     GITHUB_REDIRECT_URI: str | None = None
 
     ADMIN_EMAILS: str = ""
+
+    # Path to the audit log file (newline-delimited JSON). If empty, audit logs go to stderr.
+    AUDIT_LOG_PATH: str = ""
 
     # CORS: comma-separated list of allowed origins (e.g. "http://localhost:3000,https://example.com")
     CORS_ORIGINS: str = "http://localhost:3000"
