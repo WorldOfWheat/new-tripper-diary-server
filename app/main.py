@@ -42,6 +42,15 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "camera=(), microphone=(), geolocation=()"
         )
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        # CSP for API responses: very restrictive since this is a JSON API
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; "
+            "frame-src 'none'; "
+            "object-src 'none'; "
+            "base-uri 'none'; "
+            "form-action 'none'; "
+            "sandbox"
+        )
         return response
 
 
