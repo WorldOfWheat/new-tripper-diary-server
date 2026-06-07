@@ -15,6 +15,7 @@ class CreateEntryRequest(BaseModel):
     starred: bool
     occurred_on: date
     visibility: Literal["private", "friends", "public"] = "private"
+    word_count: int = 0
     entry_key_wrapped_by_master: CipherEnvelope | None = None
     payload_manifest_cipher: CipherEnvelope | None = None
     payload_objects: EntryPayloadObjects
@@ -32,6 +33,7 @@ class EntryListItem(BaseModel):
     starred: bool
     occurred_on: date
     visibility: str = "private"
+    word_count: int = 0
     created_at: datetime
     updated_at: datetime
     owner: UserSummary | None = None
@@ -44,6 +46,7 @@ class EntryDetail(BaseModel):
     starred: bool
     occurred_on: date
     visibility: str = "private"
+    word_count: int = 0
     created_at: datetime
     updated_at: datetime
     entry_key_wrapped_by_master: CipherEnvelope | None = None

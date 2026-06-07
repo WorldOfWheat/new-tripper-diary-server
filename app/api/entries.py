@@ -54,6 +54,7 @@ async def _entry_to_detail(entry: Entry, db: AsyncSession) -> schemas.EntryDetai
         visibility=entry.visibility,
         created_at=entry.created_at,
         updated_at=entry.updated_at,
+        word_count=entry.word_count,
         entry_key_wrapped_by_master=e_key,
         payload_manifest_cipher=manifest,
         payload_objects=schemas.EntryPayloadObjects(
@@ -76,6 +77,7 @@ async def create_entry(
         starred=request.starred,
         occurred_on=request.occurred_on,
         visibility=request.visibility,
+        word_count=request.word_count,
         text_object_id=request.payload_objects.text_object_id,
         image_object_ids=[str(id) for id in request.payload_objects.image_object_ids],
     )
@@ -216,6 +218,7 @@ async def list_friends_entries(
                 starred=entry.starred,
                 occurred_on=entry.occurred_on,
                 visibility=entry.visibility,
+                word_count=entry.word_count,
                 created_at=entry.created_at,
                 updated_at=entry.updated_at,
             )

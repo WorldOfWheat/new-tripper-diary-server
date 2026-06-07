@@ -53,6 +53,8 @@ class Entry(Base):
     payload_manifest_aad: Mapped[str | None] = mapped_column(String, nullable=True)
     payload_manifest_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    word_count: Mapped[int] = mapped_column(Integer, default=0)
+
     text_object_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     image_object_ids: Mapped[list] = mapped_column(JSON)
 
