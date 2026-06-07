@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from uuid import UUID
 
-from app.schemas.core import StatusOk, UserSummary
+from app.schemas.core import StatusOk
 from app.db.database import get_db
 from app.models.user import User, MasterKeyVerifier, MasterKeyChallenge
 from app.models.crypto import (
@@ -13,15 +13,21 @@ from app.models.crypto import (
     HandshakeMessage,
     Friendship,
 )
-from app.models.entry import Entry
-from app.api.deps import get_current_admin, get_current_user
+from app.models.entry import Entry, ObjectMeta
+from app.api.deps import get_current_admin
 from app.core.config import settings
+from app.core.s3 import get_s3_client
+from app.core.audit_logger import log_admin_action
 
 from pydantic import BaseModel
 from typing import List
 from datetime import datetime
+import os
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
+
+# Maximum lines to return per request
+AUDIT_LOG_PAGE_SIZE = 100
 
 
 class AdminCheckResponse(BaseModel):
@@ -30,16 +36,11 @@ class AdminCheckResponse(BaseModel):
 
 @router.get("/check", response_model=AdminCheckResponse)
 async def admin_check(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_admin),
 ):
     """Check if the current user is an admin."""
-    admin_emails = [
-        e.strip().lower() for e in settings.ADMIN_EMAILS.split(",") if e.strip()
-    ]
-    is_admin = (
-        current_user.email is not None and current_user.email.lower() in admin_emails
-    )
-    return AdminCheckResponse(is_admin=is_admin)
+    # If we reach here, the user is already verified as admin by get_current_admin
+    return AdminCheckResponse(is_admin=True)
 
 
 class AdminUserItem(BaseModel):
@@ -127,6 +128,15 @@ async def delete_user(
     # Increment token_version to force re-login
     user.token_version += 1
 
+    # Audit log
+    log_admin_action(
+        admin_id=str(current_user.id),
+        admin_email=current_user.email,
+        action="delete_user",
+        target_user_id=str(user_id),
+        target_email=user.email,
+    )
+
     # Manually delete related records
     # Master key challenges
     result = await db.execute(
@@ -189,6 +199,18 @@ async def delete_user(
     for item in result.scalars().all():
         await db.delete(item)
 
+    # Delete S3 objects (both from S3 bucket and database records)
+    s3_client = get_s3_client()
+    result = await db.execute(select(ObjectMeta).where(ObjectMeta.user_id == user_id))
+    objects = result.scalars().all()
+    for obj in objects:
+        try:
+            object_key = f"{user_id}/{obj.object_id}"
+            s3_client.delete_object(Bucket=settings.S3_BUCKET_NAME, Key=object_key)
+        except Exception:
+            pass  # Best-effort deletion; don't block user deletion if S3 fails
+        await db.delete(obj)
+
     # Entries
     result = await db.execute(select(Entry).where(Entry.user_id == user_id))
     for item in result.scalars().all():
@@ -236,6 +258,15 @@ async def delete_user_master_key(
 
     # Increment token_version to force re-login
     user.token_version += 1
+
+    # Audit log
+    log_admin_action(
+        admin_id=str(current_user.id),
+        admin_email=current_user.email,
+        action="reset_master_key",
+        target_user_id=str(user_id),
+        target_email=user.email,
+    )
 
     # Delete master key verifier
     result = await db.execute(
@@ -302,6 +333,67 @@ async def delete_public_entry(
             detail="Public entry not found",
         )
 
+    # Audit log
+    log_admin_action(
+        admin_id=str(current_user.id),
+        admin_email=current_user.email,
+        action="delete_public_entry",
+        target_user_id=None,
+        extra={"entry_id": str(entry_id)},
+    )
+
     await db.delete(entry)
     await db.commit()
     return StatusOk()
+
+
+class AuditLogEntry(BaseModel):
+    line: str
+
+
+class AuditLogResponse(BaseModel):
+    entries: list[AuditLogEntry]
+    truncated: bool
+    total_lines: int
+
+
+@router.get("/audit-log", response_model=AuditLogResponse)
+async def get_audit_log(
+    current_user: User = Depends(get_current_admin),
+    limit: int = AUDIT_LOG_PAGE_SIZE,
+):
+    """Read audit log entries (admin only). Read-only — no modification possible."""
+    log_path = settings.AUDIT_LOG_PATH
+    entries: list[AuditLogEntry] = []
+    total_lines = 0
+    truncated = False
+
+    if not log_path or not os.path.isfile(log_path):
+        return AuditLogResponse(entries=[], truncated=False, total_lines=0)
+
+    # Cap limit
+    if limit < 1:
+        limit = AUDIT_LOG_PAGE_SIZE
+    if limit > 500:
+        limit = 500
+
+    try:
+        with open(log_path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+            total_lines = len(lines)
+            # Return the most recent `limit` lines
+            start = max(0, total_lines - limit)
+            for line in lines[start:]:
+                stripped = line.rstrip("\n").rstrip("\r")
+                if stripped:
+                    entries.append(AuditLogEntry(line=stripped))
+            truncated = start > 0
+    except OSError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to read audit log",
+        )
+
+    return AuditLogResponse(
+        entries=entries, truncated=truncated, total_lines=total_lines
+    )
