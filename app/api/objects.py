@@ -13,6 +13,7 @@ from app.models.crypto import Friendship
 from app.api.deps import get_current_user
 from app.core.s3 import generate_presigned_url
 from app.core.config import settings
+from sqlalchemy import cast, String
 
 router = APIRouter(prefix="/objects", tags=["Objects"])
 
@@ -125,12 +126,13 @@ async def presign_download(
             continue
 
         # Case 2: Object belongs to an entry the user can access
-        # Check entries where this object is referenced (text_object_id or image_object_ids)
+        # Find entries that reference this object as text_object_id or in image_object_ids
+        meta_id_str = str(meta.object_id)
         entry_result = await db.execute(
             select(Entry).where(
                 or_(
                     Entry.text_object_id == meta.object_id,
-                    Entry.image_object_ids.contains(str(meta.object_id)),
+                    cast(Entry.image_object_ids, String).like(f"%{meta_id_str}%"),
                 )
             )
         )
