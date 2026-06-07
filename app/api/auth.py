@@ -2,7 +2,7 @@ import asyncio
 from typing import Any
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from jose import jwt, JWTError
@@ -15,6 +15,12 @@ from app.core.config import settings
 from app.core.security import create_access_token, create_refresh_token
 from app.models.user import User, OAuthAccount, RefreshToken
 from app.api.deps import get_current_user
+from app.core.audit_logger import log_auth_failure
+from app.core.cookies import (
+    set_access_token_cookie,
+    set_refresh_token_cookie,
+    clear_auth_cookies,
+)
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -71,7 +77,7 @@ def _exchange_google_token(code: str, redirect_uri: str) -> dict[str, Any]:
         client_id=settings.GOOGLE_CLIENT_ID,
         redirect_uri=redirect_uri,
     )
-    token = session.fetch_token(
+    session.fetch_token(
         GOOGLE_TOKEN_URL,
         client_secret=settings.GOOGLE_CLIENT_SECRET,
         code=code,
@@ -94,7 +100,7 @@ def _exchange_github_token(code: str, redirect_uri: str) -> dict[str, Any]:
         client_id=settings.GITHUB_CLIENT_ID,
         redirect_uri=redirect_uri,
     )
-    token = session.fetch_token(
+    session.fetch_token(
         GITHUB_TOKEN_URL,
         client_secret=settings.GITHUB_CLIENT_SECRET,
         code=code,
@@ -169,10 +175,29 @@ async def _create_token_pair(user: User, db: AsyncSession) -> tuple[str, str, in
     return access_token, refresh_token_str, settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
 
 
+def _get_client_ip(request: Request) -> str:
+    """Extract client IP from request, respecting proxies."""
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    real_ip = request.headers.get("X-Real-IP")
+    if real_ip:
+        return real_ip.strip()
+    client = request.client
+    if client:
+        return client.host
+    return "unknown"
+
+
 @router.post("/oauth/callback", response_model=schemas.OAuthCallbackResponse)
 async def oauth_callback(
-    request: schemas.OAuthCallbackRequest, db: AsyncSession = Depends(get_db)
+    raw_request: Request,
+    request: schemas.OAuthCallbackRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
 ):
+    ip = _get_client_ip(raw_request)
+
     if request.provider == "google":
         if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
             raise HTTPException(
@@ -184,6 +209,11 @@ async def oauth_callback(
                 _exchange_google_token, request.code, request.redirect_uri
             )
         except Exception as e:
+            log_auth_failure(
+                ip=ip,
+                reason="google_token_exchange_failed",
+                provider="google",
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Failed to exchange Google token: {e}",
@@ -199,6 +229,11 @@ async def oauth_callback(
                 _exchange_github_token, request.code, request.redirect_uri
             )
         except Exception as e:
+            log_auth_failure(
+                ip=ip,
+                reason="github_token_exchange_failed",
+                provider="github",
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Failed to exchange GitHub token: {e}",
@@ -242,6 +277,8 @@ async def oauth_callback(
         user = result.scalar_one()
 
     access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
+    set_access_token_cookie(response, access_token)
+    set_refresh_token_cookie(response, refresh_token_str)
 
     return schemas.OAuthCallbackResponse(
         access_token=access_token,
@@ -255,6 +292,7 @@ async def oauth_callback(
 @router.post("/refresh", response_model=schemas.RefreshTokenResponse)
 async def refresh_token(
     request: schemas.RefreshTokenRequest,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     try:
@@ -327,6 +365,8 @@ async def refresh_token(
 
     # Issue new token pair
     access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
+    set_access_token_cookie(response, access_token)
+    set_refresh_token_cookie(response, refresh_token_str)
 
     return schemas.RefreshTokenResponse(
         access_token=access_token,
@@ -338,6 +378,7 @@ async def refresh_token(
 @router.post("/logout", response_model=StatusOk)
 async def logout(
     request: schemas.LogoutRequest,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -365,4 +406,5 @@ async def logout(
         except JWTError:
             pass  # Silently ignore invalid tokens on logout
 
+    clear_auth_cookies(response)
     return StatusOk()
