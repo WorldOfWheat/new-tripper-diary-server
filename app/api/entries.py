@@ -295,7 +295,7 @@ async def get_entry_share_key(
                 )
             )
         )
-        friendship = result.scalar_one_or_none()
+        friendship = result.scalars().first()
         if friendship:
             # User is a friend of the owner but no Share record exists.
             # The entry key is stored encrypted with the owner's master key.

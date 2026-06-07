@@ -13,7 +13,6 @@ from app.models.crypto import Friendship
 from app.api.deps import get_current_user
 from app.core.s3 import generate_presigned_url
 from app.core.config import settings
-from sqlalchemy import cast, String
 
 router = APIRouter(prefix="/objects", tags=["Objects"])
 
@@ -98,6 +97,43 @@ async def commit_objects(
     return StatusOk()
 
 
+async def _can_access_entry(
+    entry: Entry, current_user_id: uuid.UUID, db: AsyncSession
+) -> bool:
+    """Check if a user can access an entry's objects based on visibility and sharing."""
+    if entry.user_id == current_user_id:
+        return True
+    if entry.visibility == "public":
+        return True
+    if entry.visibility == "friends":
+        result = await db.execute(
+            select(Friendship).where(
+                or_(
+                    and_(
+                        Friendship.user1_id == entry.user_id,
+                        Friendship.user2_id == current_user_id,
+                    ),
+                    and_(
+                        Friendship.user1_id == current_user_id,
+                        Friendship.user2_id == entry.user_id,
+                    ),
+                )
+            )
+        )
+        if result.scalars().first():
+            return True
+    result = await db.execute(
+        select(Share).where(
+            Share.entry_id == entry.entry_id,
+            Share.to_user_id == current_user_id,
+            Share.revoked_at.is_(None),
+        )
+    )
+    if result.scalar_one_or_none():
+        return True
+    return False
+
+
 @router.post("/presign-download", response_model=schemas.PresignDownloadResponse)
 async def presign_download(
     request: schemas.PresignDownloadRequest,
@@ -120,32 +156,43 @@ async def presign_download(
         if not meta:
             continue
 
-        # Case 1: User owns the object
+        # User owns the object
         if meta.user_id == current_user.id:
             downloads.append(_make_download(meta))
             continue
 
-        # Case 2: Object belongs to an entry the user can access
-        # Find entries that reference this object as text_object_id or in image_object_ids
-        meta_id_str = str(meta.object_id)
+        # Find entries referencing this object via text_object_id
         entry_result = await db.execute(
+            select(Entry).where(Entry.text_object_id == meta.object_id)
+        )
+        text_entries = entry_result.scalars().all()
+        allowed = False
+        for e in text_entries:
+            if await _can_access_entry(e, current_user.id, db):
+                allowed = True
+                break
+        if allowed:
+            downloads.append(_make_download(meta))
+            continue
+
+        # Check image_object_ids: fetch entries the user can access and check in Python
+        access_entries_result = await db.execute(
             select(Entry).where(
                 or_(
-                    Entry.text_object_id == meta.object_id,
-                    cast(Entry.image_object_ids, String).like(f"%{meta_id_str}%"),
+                    Entry.user_id == current_user.id,
+                    Entry.visibility == "public",
+                    Entry.visibility == "friends",
                 )
             )
         )
-        entries = entry_result.scalars().all()
-
-        allowed = False
-        for entry in entries:
-            if _can_access_entry(entry, current_user.id, db):
-                allowed = True
+        meta_id_str = str(meta.object_id)
+        for entry in access_entries_result.scalars().all():
+            if not await _can_access_entry(entry, current_user.id, db):
+                continue
+            img_ids = entry.image_object_ids or []
+            if meta_id_str in [str(i) for i in img_ids]:
+                downloads.append(_make_download(meta))
                 break
-
-        if allowed:
-            downloads.append(_make_download(meta))
 
     return schemas.PresignDownloadResponse(downloads=downloads)
 
@@ -164,50 +211,3 @@ def _make_download(meta: ObjectMeta) -> schemas.PresignedDownload:
         download_url=presigned_url,
         expires_at=datetime.now(timezone.utc) + timedelta(seconds=3600),
     )
-
-
-async def _can_access_entry(
-    entry: Entry, current_user_id: uuid.UUID, db: AsyncSession
-) -> bool:
-    """Check if a user can access an entry's objects based on visibility and sharing."""
-    # Own entry
-    if entry.user_id == current_user_id:
-        return True
-
-    # Public entries are accessible by anyone authenticated
-    if entry.visibility == "public":
-        return True
-
-    # Friends-only entries: check if current user is a friend of the entry owner
-    if entry.visibility == "friends":
-        result = await db.execute(
-            select(Friendship).where(
-                or_(
-                    and_(
-                        Friendship.user1_id == entry.user_id,
-                        Friendship.user2_id == current_user_id,
-                    ),
-                    and_(
-                        Friendship.user1_id == current_user_id,
-                        Friendship.user2_id == entry.user_id,
-                    ),
-                )
-            )
-        )
-        friendship = result.scalar_one_or_none()
-        if friendship:
-            return True
-
-    # Check if entry is shared with the user via the Share table
-    result = await db.execute(
-        select(Share).where(
-            Share.entry_id == entry.entry_id,
-            Share.to_user_id == current_user_id,
-            Share.revoked_at.is_(None),
-        )
-    )
-    share = result.scalar_one_or_none()
-    if share:
-        return True
-
-    return False
