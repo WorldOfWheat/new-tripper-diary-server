@@ -48,9 +48,11 @@ router = APIRouter(prefix="/auth/passkey", tags=["Passkey"])
 _pending_registrations: dict[str, dict[str, Any]] = {}
 _pending_authentications: dict[str, dict[str, Any]] = {}
 
-RP_ID = "localhost"  # In production, set to the actual domain
+import base64
+
+RP_ID = "localhost"
 RP_NAME = "Tripper Diary"
-RP_ORIGIN = "http://localhost:3000"  # In production, use actual frontend URL
+RP_ORIGIN = "http://localhost:3000"
 
 
 def _get_rp_id() -> str:
@@ -106,10 +108,6 @@ async def passkey_register_begin(
 ):
     """Start passkey registration for the currently logged-in user."""
     rp_id = _get_rp_id()
-    rp_origin = _get_rp_origin()
-
-    # Generate a unique challenge
-    challenge = str(uuid.uuid4())
 
     registration_options = generate_registration_options(
         rp_id=rp_id,
@@ -122,7 +120,7 @@ async def passkey_register_begin(
         ),
     )
 
-    # Store the challenge temporarily
+    # Store the challenge temporarily (as bytes — webauthn lib needs bytes)
     state_id = str(uuid.uuid4())
     _pending_registrations[state_id] = {
         "challenge": registration_options.challenge,
@@ -130,15 +128,17 @@ async def passkey_register_begin(
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
-    # Serialize registration options to a dict the frontend can use
+    challenge_b64 = base64.b64encode(registration_options.challenge).decode("utf-8")
+    user_id_b64 = base64.b64encode(registration_options.user.id).decode("utf-8")
+
     options_dict = {
         "rp": {"id": rp_id, "name": RP_NAME},
         "user": {
-            "id": registration_options.user.id,
+            "id": user_id_b64,
             "name": registration_options.user.name,
             "displayName": registration_options.user.display_name,
         },
-        "challenge": registration_options.challenge,
+        "challenge": challenge_b64,
         "pubKeyCredParams": [
             {"alg": p.alg, "type": p.type}
             for p in registration_options.pub_key_cred_params
@@ -166,8 +166,6 @@ async def passkey_register_complete(
     rp_id = _get_rp_id()
     rp_origin = _get_rp_origin()
 
-    # Find the pending registration state (we need the challenge)
-    # We'll find it by matching user_id
     state = None
     state_id = None
     for sid, s in _pending_registrations.items():
@@ -211,20 +209,14 @@ async def passkey_register_complete(
             detail=f"Passkey registration verification failed: {e}",
         )
 
-    # Save the credential
-    # The credential_id from WebAuthn is the base64url-encoded rawId
-    credential_b64 = request.credential["id"]  # This is the base64url id
+    credential_b64 = request.credential["id"]
 
-    # Check if this credential already exists
     existing = await _get_credential_by_credential_id(db, credential_b64)
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This passkey is already registered.",
         )
-
-    # Extract the public key in base64 format
-    import base64
 
     public_key_b64 = (
         base64.b64encode(verification.credential_public_key).decode("utf-8")
@@ -242,7 +234,6 @@ async def passkey_register_complete(
     db.add(passkey_cred)
     await db.commit()
 
-    # Clean up pending state
     del _pending_registrations[state_id]
 
     return schemas.PasskeyRegisterCompleteResponse(status="ok")
@@ -258,24 +249,23 @@ async def passkey_login_begin(
 ):
     """Start passkey authentication. Returns challenge options for the browser."""
     rp_id = _get_rp_id()
-    rp_origin = _get_rp_origin()
-
-    challenge = str(uuid.uuid4())
 
     authentication_options = generate_authentication_options(
         rp_id=rp_id,
         user_verification=UserVerificationRequirement.PREFERRED,
     )
 
-    # Store the challenge
+    # Store the challenge as base64 string for easy comparison
+    challenge_b64 = base64.b64encode(authentication_options.challenge).decode("utf-8")
+
     challenge_id = str(uuid.uuid4())
     _pending_authentications[challenge_id] = {
-        "challenge": authentication_options.challenge,
+        "challenge": challenge_b64,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
     options_dict = {
-        "challenge": authentication_options.challenge,
+        "challenge": challenge_b64,
         "timeout": authentication_options.timeout or 60000,
         "rpId": rp_id,
         "userVerification": "preferred",
@@ -298,14 +288,8 @@ async def passkey_login_complete(
     rp_id = _get_rp_id()
     rp_origin = _get_rp_origin()
 
-    # Find the stored challenge (we need it from the pending auth state)
-    # The challenge_id is embedded in the credential's clientDataJSON challenge
-    # We'll match by looking at pending authentications
-    # Since the challenge is embedded in the credential response, we try to find it
-
     credential_id = request.credential["id"]
 
-    # Look up the credential in our database
     passkey_cred = await _get_credential_by_credential_id(db, credential_id)
     if not passkey_cred:
         raise HTTPException(
@@ -313,7 +297,6 @@ async def passkey_login_complete(
             detail="Passkey not found. Please register first.",
         )
 
-    # Get the user
     user = await _get_user_by_id(db, passkey_cred.user_id)
     if not user:
         raise HTTPException(
@@ -321,79 +304,72 @@ async def passkey_login_complete(
             detail="User not found.",
         )
 
-    # We need to find which pending challenge matches this authentication
-    # Since we stored multiple challenges, try each one
-    import base64
+    # Decode clientDataJSON to extract the challenge string
+    client_data_json = request.credential["response"]["clientDataJSON"]
+    client_data_bytes = base64.b64decode(client_data_json)
+    client_data = json.loads(client_data_bytes)
+    client_challenge = client_data.get("challenge", "")
 
-    verified = False
+    # Find the matching pending challenge
     matched_challenge_id = None
-
+    challenge_str = None
     for cid, auth_state in list(_pending_authentications.items()):
-        try:
-            # Decode clientDataJSON to extract the challenge
-            client_data_json = request.credential["response"]["clientDataJSON"]
-            client_data_bytes = base64.b64decode(client_data_json)
-            client_data = json.loads(client_data_bytes)
-            client_challenge = client_data.get("challenge", "")
-
-            # Check if this client challenge matches our stored challenge
-            if client_challenge != auth_state["challenge"]:
-                continue
-
-            authentication_credential = AuthenticationCredential(
-                id=request.credential["id"],
-                raw_id=request.credential["rawId"],
-                response={
-                    "clientDataJSON": request.credential["response"]["clientDataJSON"],
-                    "authenticatorData": request.credential["response"][
-                        "authenticatorData"
-                    ],
-                    "signature": request.credential["response"]["signature"],
-                },
-                type=request.credential.get("type", "public-key"),
-                client_extension_results=request.credential.get(
-                    "clientExtensionResults", {}
-                ),
-            )
-
-            # Decode the stored public key from base64
-            stored_pub_key = (
-                base64.b64decode(passkey_cred.public_key_b64)
-                if passkey_cred.public_key_b64
-                else None
-            )
-
-            if not stored_pub_key:
-                continue
-
-            verification = verify_authentication_response(
-                credential=authentication_credential,
-                expected_challenge=auth_state["challenge"],
-                expected_rp_id=rp_id,
-                expected_origin=rp_origin,
-                credential_public_key=stored_pub_key,
-                credential_current_sign_count=passkey_cred.sign_count,
-                require_user_verification=False,
-            )
-
-            # Update sign count
-            passkey_cred.sign_count = verification.new_sign_count
-            await db.commit()
-
-            verified = True
+        if auth_state["challenge"] == client_challenge:
             matched_challenge_id = cid
+            challenge_str = auth_state["challenge"]
             break
 
-        except (InvalidAuthenticationResponse, Exception):
-            continue
-
-    if not verified:
+    if not challenge_str:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Passkey authentication failed.",
+            detail="Passkey authentication failed. No matching challenge found.",
         )
 
-    # Clean up pending state
+    # Decode stored public key
+    stored_pub_key = (
+        base64.b64decode(passkey_cred.public_key_b64)
+        if passkey_cred.public_key_b64
+        else None
+    )
+    if not stored_pub_key:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Passkey credential has no public key.",
+        )
+
+    try:
+        authentication_credential = AuthenticationCredential(
+            id=request.credential["id"],
+            raw_id=request.credential["rawId"],
+            response={
+                "clientDataJSON": request.credential["response"]["clientDataJSON"],
+                "authenticatorData": request.credential["response"][
+                    "authenticatorData"
+                ],
+                "signature": request.credential["response"]["signature"],
+            },
+            type=request.credential.get("type", "public-key"),
+        )
+
+        verification = verify_authentication_response(
+            credential=authentication_credential,
+            expected_challenge=challenge_str,
+            expected_rp_id=rp_id,
+            expected_origin=rp_origin,
+            credential_public_key=stored_pub_key,
+            credential_current_sign_count=passkey_cred.sign_count,
+            require_user_verification=False,
+        )
+
+        passkey_cred.sign_count = verification.new_sign_count
+        await db.commit()
+
+    except (InvalidAuthenticationResponse, Exception) as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Passkey authentication failed: {e}",
+        )
+
     if matched_challenge_id:
         del _pending_authentications[matched_challenge_id]
 
@@ -406,7 +382,6 @@ async def passkey_login_complete(
     verifier = result.scalar_one_or_none()
     onboarding_required = verifier is None
 
-    # Create tokens
     access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
 
     from app.core.cookies import set_access_token_cookie, set_refresh_token_cookie
