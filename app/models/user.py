@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Integer, DateTime, ForeignKey, Uuid, Boolean
+from sqlalchemy import String, Integer, DateTime, ForeignKey, Uuid, Boolean, LargeBinary
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .base import Base
 
@@ -25,6 +25,20 @@ class OAuthAccount(Base):
     provider: Mapped[str] = mapped_column(String(50))
     sub: Mapped[str] = mapped_column(String(255))
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+
+
+class PasskeyCredential(Base):
+    __tablename__ = "passkey_credentials"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    credential_id: Mapped[str] = mapped_column(String(512), unique=True, index=True)
+    public_key_b64: Mapped[str] = mapped_column(String(1024))
+    sign_count: Mapped[int] = mapped_column(Integer, default=0)
+    display_name: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
 
 
 class MasterKeyChallenge(Base):

@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 import uvicorn
 
-from app.api import auth, me, prekeys, objects, entries, friends, shares, admin
+from app.api import auth, me, prekeys, objects, entries, friends, shares, admin, passkey
 from app.core.ratelimit import RateLimitMiddleware
 from app.core.config import settings
 from app.db.database import engine
@@ -81,6 +81,7 @@ app.include_router(entries.router, prefix="/api/v1")
 app.include_router(friends.router, prefix="/api/v1")
 app.include_router(shares.router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1")
+app.include_router(passkey.router, prefix="/api/v1")
 
 
 @app.get("/health")

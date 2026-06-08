@@ -1,11 +1,20 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
+from pydantic import field_validator
 
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite+aiosqlite:///./test.db"
 
     SECRET_KEY: str
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def secret_key_min_length(cls, v: str) -> str:
+        if len(v) < 32:
+            raise ValueError("SECRET_KEY must be at least 32 characters long")
+        return v
+
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
@@ -27,6 +36,10 @@ class Settings(BaseSettings):
 
     # Path to the audit log file (newline-delimited JSON). If empty, audit logs go to stderr.
     AUDIT_LOG_PATH: str = ""
+
+    # Passkey / WebAuthn settings (used for frontend RP ID validation)
+    PASSKEY_RP_ID: str = "localhost"
+    PASSKEY_RP_ORIGIN: str = "http://localhost:3000"
 
     # CORS: comma-separated list of allowed origins (e.g. "http://localhost:3000,https://example.com")
     CORS_ORIGINS: str = "http://localhost:3000"

@@ -38,3 +38,43 @@ class RefreshTokenResponse(BaseModel):
 
 class LogoutRequest(BaseModel):
     refresh_token: str | None = None
+
+
+# ─── Passkey ────────────────────────────────────────────────────────────
+
+
+class PasskeyRegisterBeginRequest(BaseModel):
+    display_name: str = "My Passkey"
+
+
+class PasskeyRegisterBeginResponse(BaseModel):
+    creation_options: dict  # PublicKeyCredentialCreationOptions serialized
+
+
+class PasskeyRegisterCompleteRequest(BaseModel):
+    credential: dict  # The browser's credential response
+
+
+class PasskeyRegisterCompleteResponse(BaseModel):
+    status: str = "ok"
+
+
+class PasskeyLoginBeginResponse(BaseModel):
+    challenge_id: str
+    request_options: dict  # PublicKeyCredentialRequestOptions serialized
+
+
+class PasskeyLoginCompleteRequest(BaseModel):
+    credential: dict  # The browser's credential response
+
+
+class PasskeyLoginCompleteResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    expires_in: int
+    user: UserSummary
+    onboarding_required: bool
+
+
+class PasskeyProvidersResponse(BaseModel):
+    passkey_enabled: bool
