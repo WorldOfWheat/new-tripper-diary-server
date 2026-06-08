@@ -2,7 +2,7 @@ import pytest
 from httpx import AsyncClient
 
 @pytest.mark.asyncio
-async def test_objects_presign_flow(client: AsyncClient, auth_headers: dict[str, str]):
+async def test_objects_presign_flow(client: AsyncClient, auth_cookies: dict[str, str]):
     """測試 S3 Object 預先簽名上傳與下載的完整流程"""
     
     # 1. 請求上傳 Presigned URL
@@ -13,7 +13,7 @@ async def test_objects_presign_flow(client: AsyncClient, auth_headers: dict[str,
             {"kind": "image", "content_type": "image/jpeg", "byte_size": 2048, "checksum_sha256_b64": "hash2"}
         ]
     }
-    response = await client.post("/api/v1/objects/presign-upload", json=upload_payload, headers=auth_headers)
+    response = await client.post("/api/v1/objects/presign-upload", json=upload_payload, cookies=auth_cookies)
     assert response.status_code == 200
     upload_data = response.json()
     assert "upload_batch_id" in upload_data
@@ -33,7 +33,7 @@ async def test_objects_presign_flow(client: AsyncClient, auth_headers: dict[str,
             {"object_id": object_id_2}
         ]
     }
-    response = await client.post("/api/v1/objects/commit", json=commit_payload, headers=auth_headers)
+    response = await client.post("/api/v1/objects/commit", json=commit_payload, cookies=auth_cookies)
     assert response.status_code == 200
     
     # 3. 請求下載 Presigned URL
@@ -42,7 +42,7 @@ async def test_objects_presign_flow(client: AsyncClient, auth_headers: dict[str,
             {"object_id": object_id_1}
         ]
     }
-    response = await client.post("/api/v1/objects/presign-download", json=download_payload, headers=auth_headers)
+    response = await client.post("/api/v1/objects/presign-download", json=download_payload, cookies=auth_cookies)
     assert response.status_code == 200
     download_data = response.json()
     assert len(download_data["downloads"]) == 1

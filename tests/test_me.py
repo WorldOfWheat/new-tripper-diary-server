@@ -6,15 +6,15 @@ import nacl.bindings
 
 
 @pytest.mark.asyncio
-async def test_get_me(client: AsyncClient, auth_headers: dict[str, str]):
+async def test_get_me(client: AsyncClient, auth_cookies: dict[str, str]):
     """測試獲取當前登入使用者資訊"""
-    response = await client.get("/api/v1/me", headers=auth_headers)
+    response = await client.get("/api/v1/me", cookies=auth_cookies)
     assert response.status_code == 200
     assert "user_id" in response.json()
 
 
 @pytest.mark.asyncio
-async def test_master_key_flow(client: AsyncClient, auth_headers: dict[str, str]):
+async def test_master_key_flow(client: AsyncClient, auth_cookies: dict[str, str]):
     """測試 Master Key 的設定與挑戰驗證流程"""
 
     # Generate a real Ed25519 keypair for verification
@@ -31,19 +31,18 @@ async def test_master_key_flow(client: AsyncClient, auth_headers: dict[str, str]
         "hint": "My dog's name",
     }
     response = await client.post(
-        "/api/v1/me/master-key/verifier", json=upsert_payload, headers=auth_headers
+        "/api/v1/me/master-key/verifier", json=upsert_payload, cookies=auth_cookies
     )
     assert response.status_code == 200
 
     # 2. 獲取 Challenge (登入時需要驗證)
-    response = await client.get("/api/v1/me/master-key/challenge", headers=auth_headers)
+    response = await client.get("/api/v1/me/master-key/challenge", cookies=auth_cookies)
     assert response.status_code == 200
     challenge_data = response.json()
     assert "challenge_id" in challenge_data
     assert "challenge_b64" in challenge_data
 
     # 3. Sign the challenge with the private key
-    # crypto_sign returns signature+message; extract first 64 bytes as signature
     challenge_bytes = base64.b64decode(challenge_data["challenge_b64"])
     signed = nacl.bindings.crypto_sign(challenge_bytes, sk)
     signature = signed[: nacl.bindings.crypto_sign_BYTES]
@@ -54,7 +53,7 @@ async def test_master_key_flow(client: AsyncClient, auth_headers: dict[str, str]
         "proof_b64": proof_b64,
     }
     response = await client.post(
-        "/api/v1/me/master-key/verify", json=verify_payload, headers=auth_headers
+        "/api/v1/me/master-key/verify", json=verify_payload, cookies=auth_cookies
     )
     assert response.status_code == 200
     assert response.json()["valid"] is True
@@ -65,7 +64,7 @@ async def test_master_key_flow(client: AsyncClient, auth_headers: dict[str, str]
         "proof_b64": base64.b64encode(b"bad_signature_here").decode("utf-8"),
     }
     response = await client.post(
-        "/api/v1/me/master-key/verify", json=bad_payload, headers=auth_headers
+        "/api/v1/me/master-key/verify", json=bad_payload, cookies=auth_cookies
     )
     assert response.status_code == 200
     assert response.json()["valid"] is False
@@ -73,7 +72,7 @@ async def test_master_key_flow(client: AsyncClient, auth_headers: dict[str, str]
 
 @pytest.mark.asyncio
 async def test_crypto_identity_upsert(
-    client: AsyncClient, auth_headers: dict[str, str]
+    client: AsyncClient, auth_cookies: dict[str, str]
 ):
     """測試上傳與更新用戶的密碼學身分 (Crypto Identity)"""
     payload = {
@@ -89,7 +88,7 @@ async def test_crypto_identity_upsert(
         "device_label": "My iPhone",
     }
     response = await client.put(
-        "/api/v1/me/crypto-identity", json=payload, headers=auth_headers
+        "/api/v1/me/crypto-identity", json=payload, cookies=auth_cookies
     )
     assert response.status_code == 200
     assert response.json()["status"] == "ok"

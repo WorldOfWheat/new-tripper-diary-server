@@ -78,10 +78,12 @@ async def test_user(db_session: AsyncSession) -> User:
 
 
 @pytest_asyncio.fixture
-def auth_headers(test_user: User) -> dict[str, str]:
-    """Returns headers with a valid JWT token for the test user."""
+def auth_cookies(test_user: User) -> dict[str, str]:
+    """Returns cookies with a valid JWT token for the test user.
+    The API reads JWT from httpOnly cookies (access_token), not Authorization header.
+    """
     access_token = create_access_token(subject=str(test_user.id))
-    return {"Authorization": f"Bearer {access_token}"}
+    return {"access_token": access_token}
 
 
 def _mock_google_exchange(code: str, redirect_uri: str) -> dict:
