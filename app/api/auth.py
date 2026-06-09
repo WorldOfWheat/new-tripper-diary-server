@@ -1,7 +1,11 @@
 import asyncio
+import logging
+import secrets
+import time
 from typing import Any
 from datetime import datetime, timezone
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -13,16 +17,51 @@ from app.schemas.core import StatusOk
 from app.db.database import get_db
 from app.core.config import settings
 from app.core.security import create_access_token, create_refresh_token
-from app.models.user import User, OAuthAccount, RefreshToken
+from app.models.user import User, OAuthAccount, RefreshToken, LoginRecord
 from app.api.deps import get_current_user
 from app.core.audit_logger import log_auth_failure
+from app.core.email import send_login_notification
 from app.core.cookies import (
     set_access_token_cookie,
     set_refresh_token_cookie,
     clear_auth_cookies,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/auth", tags=["Auth"])
+
+# ── OAuth state CSRF protection ─────────────────────────────────────────
+
+# In-memory store for OAuth state tokens: {state_token: expiry_timestamp}
+_oauth_states: dict[str, float] = {}
+_OAUTH_STATE_TTL = 10 * 60  # 10 minutes
+
+
+def _generate_oauth_state(provider: str) -> str:
+    """Generate a random state token that encodes the provider, store it in memory."""
+    state = f"{provider}:{secrets.token_urlsafe(32)}"
+    _oauth_states[state] = time.time() + _OAUTH_STATE_TTL
+    return state
+
+
+def _validate_oauth_state(state: str) -> bool:
+    """Validate and consume a state token. Returns True if valid."""
+    expiry = _oauth_states.pop(state, None)
+    if expiry is None:
+        return False
+    if time.time() > expiry:
+        return False
+    return True
+
+
+def _cleanup_expired_states():
+    """Remove expired state tokens from memory."""
+    now = time.time()
+    expired = [k for k, v in _oauth_states.items() if now > v]
+    for k in expired:
+        _oauth_states.pop(k, None)
+
 
 # OAuth2 provider configurations
 GOOGLE_AUTHORIZATION_BASE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -40,6 +79,69 @@ GITHUB_USER_URL = "https://api.github.com/user"
 GITHUB_USER_EMAILS_URL = "https://api.github.com/user/emails"
 GITHUB_SCOPE = ["user:email"]
 
+# Keycloak uses OpenID Connect discovery
+KEYCLOAK_SCOPE = ["openid", "profile", "email"]
+
+
+async def _discover_keycloak_config() -> dict[str, Any] | None:
+    """Fetch the OpenID Connect discovery document from Keycloak."""
+    if not settings.KEYCLOAK_ISSUER_URL:
+        return None
+    discovery_url = (
+        f"{settings.KEYCLOAK_ISSUER_URL.rstrip('/')}/.well-known/openid-configuration"
+    )
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(discovery_url, timeout=10)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        logger.warning("Failed to fetch Keycloak OIDC discovery: %s", e)
+        return None
+
+
+def _build_keycloak_auth_url(redirect_uri: str, oidc_config: dict) -> str:
+    """Build the Keycloak authorization URL using OIDC discovery."""
+    session = OAuth2Session(
+        client_id=settings.KEYCLOAK_CLIENT_ID,
+        redirect_uri=redirect_uri,
+        scope=KEYCLOAK_SCOPE,
+    )
+    auth_endpoint = oidc_config["authorization_endpoint"]
+    state = _generate_oauth_state("keycloak")
+    auth_url, _state = session.authorization_url(
+        auth_endpoint,
+        state=state,
+    )
+    return auth_url
+
+
+async def _exchange_keycloak_token(
+    code: str, redirect_uri: str, oidc_config: dict
+) -> dict[str, Any]:
+    """Exchange authorization code for tokens + fetch userinfo from Keycloak."""
+    session = OAuth2Session(
+        client_id=settings.KEYCLOAK_CLIENT_ID,
+        redirect_uri=redirect_uri,
+    )
+    token_endpoint = oidc_config["token_endpoint"]
+    session.fetch_token(
+        token_endpoint,
+        client_secret=settings.KEYCLOAK_CLIENT_SECRET,
+        code=code,
+    )
+    # Fetch userinfo from the OIDC userinfo endpoint
+    userinfo_endpoint = oidc_config["userinfo_endpoint"]
+    resp = session.get(userinfo_endpoint)
+    resp.raise_for_status()
+    userinfo = resp.json()
+    return {
+        "sub": userinfo["sub"],
+        "email": userinfo.get("email"),
+        "display_name": userinfo.get("name") or userinfo.get("preferred_username", ""),
+        "avatar_url": userinfo.get("picture"),
+    }
+
 
 def _build_google_auth_url(redirect_uri: str) -> str:
     """Build the Google OAuth2 authorization URL. Runs synchronously (no network)."""
@@ -48,11 +150,12 @@ def _build_google_auth_url(redirect_uri: str) -> str:
         redirect_uri=redirect_uri,
         scope=GOOGLE_SCOPE,
     )
+    state = _generate_oauth_state("google")
     auth_url, _state = session.authorization_url(
         GOOGLE_AUTHORIZATION_BASE_URL,
         access_type="offline",
         prompt="consent",
-        state="google",
+        state=state,
     )
     return auth_url
 
@@ -64,9 +167,10 @@ def _build_github_auth_url(redirect_uri: str) -> str:
         redirect_uri=redirect_uri,
         scope=GITHUB_SCOPE,
     )
+    state = _generate_oauth_state("github")
     auth_url, _state = session.authorization_url(
         GITHUB_AUTHORIZATION_BASE_URL,
-        state="github",
+        state=state,
     )
     return auth_url
 
@@ -145,7 +249,23 @@ async def get_oauth_providers():
             _build_github_auth_url, settings.GITHUB_REDIRECT_URI
         )
         providers.append(schemas.OAuthProvider(provider="github", auth_url=auth_url))
-    return schemas.OAuthProvidersResponse(providers=providers)
+    if (
+        settings.KEYCLOAK_CLIENT_ID
+        and settings.KEYCLOAK_REDIRECT_URI
+        and settings.KEYCLOAK_ISSUER_URL
+    ):
+        oidc_config = await _discover_keycloak_config()
+        if oidc_config:
+            auth_url = _build_keycloak_auth_url(
+                settings.KEYCLOAK_REDIRECT_URI, oidc_config
+            )
+            providers.append(
+                schemas.OAuthProvider(provider="keycloak", auth_url=auth_url)
+            )
+    return schemas.OAuthProvidersResponse(
+        providers=providers,
+        registration_enabled=settings.REGISTRATION_ENABLED,
+    )
 
 
 async def _create_token_pair(user: User, db: AsyncSession) -> tuple[str, str, int]:
@@ -198,6 +318,29 @@ async def oauth_callback(
 ):
     ip = _get_client_ip(raw_request)
 
+    # Validate OAuth state token (CSRF protection)
+    _cleanup_expired_states()
+    if not _validate_oauth_state(request.state):
+        logger.warning(
+            "OAuth callback with invalid/missing state (provider=%s, ip=%s)",
+            request.provider,
+            ip,
+        )
+        log_auth_failure(
+            ip=ip,
+            reason="invalid_oauth_state",
+            provider=request.provider,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": {
+                    "code": "invalid_oauth_state",
+                    "message": "Invalid or expired OAuth state token. This may be a CSRF attack.",
+                }
+            },
+        )
+
     if request.provider == "google":
         if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
             raise HTTPException(
@@ -217,6 +360,36 @@ async def oauth_callback(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Failed to exchange Google token: {e}",
+            )
+    elif request.provider == "keycloak":
+        if (
+            not settings.KEYCLOAK_CLIENT_ID
+            or not settings.KEYCLOAK_CLIENT_SECRET
+            or not settings.KEYCLOAK_ISSUER_URL
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Keycloak OAuth is not configured",
+            )
+        oidc_config = await _discover_keycloak_config()
+        if not oidc_config:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to fetch Keycloak OIDC configuration",
+            )
+        try:
+            userinfo = await _exchange_keycloak_token(
+                request.code, request.redirect_uri, oidc_config
+            )
+        except Exception as e:
+            log_auth_failure(
+                ip=ip,
+                reason="keycloak_token_exchange_failed",
+                provider="keycloak",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Failed to exchange Keycloak token: {e}",
             )
     elif request.provider == "github":
         if not settings.GITHUB_CLIENT_ID or not settings.GITHUB_CLIENT_SECRET:
@@ -255,6 +428,16 @@ async def oauth_callback(
 
     onboarding_required = False
     if not oauth_acc:
+        if not settings.REGISTRATION_ENABLED:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error": {
+                        "code": "registration_disabled",
+                        "message": "New user registration is currently disabled",
+                    }
+                },
+            )
         # Create user
         user = User(
             display_name=userinfo["display_name"],
@@ -277,6 +460,25 @@ async def oauth_callback(
         user = result.scalar_one()
 
     access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
+    # Record login
+    login_record = LoginRecord(
+        user_id=user.id,
+        ip_address=ip,
+        auth_method=f"oauth:{request.provider}",
+    )
+    db.add(login_record)
+    await db.commit()
+
+    # Fire-and-forget login notification
+    if user.email:
+        await send_login_notification(
+            email_to=user.email,
+            display_name=user.display_name,
+            ip_address=ip,
+            auth_method=f"oauth:{request.provider}",
+            timestamp=login_record.created_at,
+        )
+
     set_access_token_cookie(response, access_token)
     set_refresh_token_cookie(response, refresh_token_str)
 
