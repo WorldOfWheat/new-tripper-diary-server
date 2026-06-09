@@ -36,9 +36,10 @@ from app.schemas.core import UserSummary, StatusOk
 from app.db.database import get_db
 from app.core.config import settings
 from app.core.security import create_access_token, create_refresh_token
-from app.models.user import User, PasskeyCredential, RefreshToken
+from app.models.user import User, PasskeyCredential, RefreshToken, LoginRecord
 from app.api.deps import get_current_user
 from app.api.auth import _get_client_ip, _create_token_pair
+from app.core.email import send_login_notification
 
 router = APIRouter(prefix="/auth/passkey", tags=["Passkey"])
 
@@ -385,6 +386,26 @@ async def passkey_login_complete(
     access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
 
     from app.core.cookies import set_access_token_cookie, set_refresh_token_cookie
+
+    # Record login
+    ip = _get_client_ip(raw_request)
+    login_record = LoginRecord(
+        user_id=user.id,
+        ip_address=ip,
+        auth_method="passkey",
+    )
+    db.add(login_record)
+    await db.commit()
+
+    # Fire-and-forget login notification
+    if user.email:
+        await send_login_notification(
+            email_to=user.email,
+            display_name=user.display_name,
+            ip_address=ip,
+            auth_method="passkey",
+            timestamp=login_record.created_at,
+        )
 
     set_access_token_cookie(response, access_token)
     set_refresh_token_cookie(response, refresh_token_str)

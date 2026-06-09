@@ -9,7 +9,7 @@ import nacl.bindings
 from app.schemas import me as schemas
 from app.schemas.core import StatusOk
 from app.db.database import get_db
-from app.models.user import User, MasterKeyChallenge, MasterKeyVerifier
+from app.models.user import User, MasterKeyChallenge, MasterKeyVerifier, LoginRecord
 from app.models.crypto import CryptoIdentity
 from app.api.deps import get_current_user
 
@@ -102,16 +102,34 @@ async def upsert_master_key_verifier(
     return StatusOk()
 
 
+@router.get("/login-history", response_model=schemas.LoginHistoryResponse)
+async def get_login_history(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get the current user's login history (IP and timestamp)."""
+    result = await db.execute(
+        select(LoginRecord)
+        .where(LoginRecord.user_id == current_user.id)
+        .order_by(LoginRecord.created_at.desc())
+        .limit(50)
+    )
+    records = list(result.scalars().all())
+    return schemas.LoginHistoryResponse(records=records)
+
+
 @router.post("/master-key/verify", response_model=schemas.MasterKeyVerifyResponse)
 async def verify_master_key(
     request: schemas.MasterKeyVerifyRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    import uuid as _uuid
+
     # Fetch the challenge
     result = await db.execute(
         select(MasterKeyChallenge).where(
-            MasterKeyChallenge.challenge_id == request.challenge_id,
+            MasterKeyChallenge.challenge_id == _uuid.UUID(request.challenge_id),
             MasterKeyChallenge.user_id == current_user.id,
         )
     )

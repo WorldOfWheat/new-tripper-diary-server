@@ -69,6 +69,20 @@ class MasterKeyVerifier(Base):
     hint: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
+class LoginRecord(Base):
+    __tablename__ = "login_records"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    ip_address: Mapped[str] = mapped_column(String(45))
+    auth_method: Mapped[str] = mapped_column(
+        String(50)
+    )  # e.g. "oauth:google", "oauth:github", "passkey"
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class RefreshToken(Base):
     __tablename__ = "refresh_tokens"
 

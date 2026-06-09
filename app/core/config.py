@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     GITHUB_CLIENT_SECRET: str | None = None
     GITHUB_REDIRECT_URI: str | None = None
 
+    KEYCLOAK_CLIENT_ID: str | None = None
+    KEYCLOAK_CLIENT_SECRET: str | None = None
+    KEYCLOAK_ISSUER_URL: str | None = (
+        None  # e.g. https://keycloak.example.com/realms/myrealm
+    )
+    KEYCLOAK_REDIRECT_URI: str | None = None
+
     ADMIN_EMAILS: str = ""
 
     # Path to the audit log file (newline-delimited JSON). If empty, audit logs go to stderr.
@@ -43,6 +50,17 @@ class Settings(BaseSettings):
 
     # CORS: comma-separated list of allowed origins (e.g. "http://localhost:3000,https://example.com")
     CORS_ORIGINS: str = "http://localhost:3000"
+
+    # When False, only existing users can log in; new user registration is disabled.
+    REGISTRATION_ENABLED: bool = True
+
+    # ── SMTP / Email notifications ────────────────────────────────────────
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USE_TLS: bool = True
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_ADDRESS: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
