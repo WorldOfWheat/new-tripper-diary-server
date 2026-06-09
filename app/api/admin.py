@@ -350,12 +350,15 @@ async def delete_public_entry(
 
 class AuditLogEntry(BaseModel):
     line: str
+    valid: bool = True
 
 
 class AuditLogResponse(BaseModel):
     entries: list[AuditLogEntry]
     truncated: bool
     total_lines: int
+    chain_valid: bool = True
+    chain_error: str = ""
 
 
 @router.get("/audit-log", response_model=AuditLogResponse)
@@ -363,7 +366,12 @@ async def get_audit_log(
     current_user: User = Depends(get_current_admin),
     limit: int = AUDIT_LOG_PAGE_SIZE,
 ):
-    """Read audit log entries (admin only). Read-only — no modification possible."""
+    """Read audit log entries (admin only). Read-only — no modification possible.
+
+    Each entry includes hash-chain verification (blockchain-style).
+    If the chain is broken or any HMAC is invalid, chain_valid will be False
+    and chain_error will describe the first issue found.
+    """
     log_path = settings.AUDIT_LOG_PATH
     entries: list[AuditLogEntry] = []
     total_lines = 0
@@ -395,8 +403,21 @@ async def get_audit_log(
             detail="Failed to read audit log",
         )
 
+    # Verify the hash chain on all returned lines
+    from app.core.audit_logger import verify_chain
+
+    raw_lines = [e.line for e in entries]
+    valid, bad_idx, reason = verify_chain(raw_lines)
+
+    chain_valid = valid
+    chain_error = reason if reason else ""
+
     return AuditLogResponse(
-        entries=entries, truncated=truncated, total_lines=total_lines
+        entries=entries,
+        truncated=truncated,
+        total_lines=total_lines,
+        chain_valid=chain_valid,
+        chain_error=chain_error,
     )
 
 
