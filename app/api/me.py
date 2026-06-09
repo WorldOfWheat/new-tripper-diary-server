@@ -8,7 +8,7 @@ import secrets
 import nacl.bindings
 
 from app.schemas import me as schemas
-from app.schemas.core import StatusOk
+from app.schemas.core import StatusOk, CipherEnvelope
 from app.db.database import get_db
 from app.models.user import (
     User,
@@ -105,6 +105,100 @@ async def upsert_master_key_verifier(
             hint=request.hint,
         )
         db.add(verifier)
+
+    await db.commit()
+    return StatusOk()
+
+
+@router.post("/master-key/change", response_model=StatusOk)
+async def change_master_key(
+    request: schemas.MasterKeyChangeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Change the master key verifier and re-encrypt the crypto identity private keys.
+
+    The client must first prove possession of the old master key by completing
+    a challenge (old_challenge_id + old_proof_b64), then provide the new
+    verifier parameters and the newly-re-encrypted private keys.
+    """
+    import uuid as _uuid
+
+    # 1. Verify old master key proof
+    result = await db.execute(
+        select(MasterKeyChallenge).where(
+            MasterKeyChallenge.challenge_id == _uuid.UUID(request.old_challenge_id),
+            MasterKeyChallenge.user_id == current_user.id,
+        )
+    )
+    challenge = result.scalar_one_or_none()
+
+    if not challenge:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Challenge not found"
+        )
+
+    expires_at = challenge.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Challenge expired"
+        )
+
+    # Fetch the old verifier to get the Ed25519 public key
+    result = await db.execute(
+        select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == current_user.id)
+    )
+    old_verifier = result.scalar_one_or_none()
+    if not old_verifier:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="No master key verifier found"
+        )
+
+    # Verify old proof
+    try:
+        challenge_bytes = base64.b64decode(challenge.challenge_b64)
+        signature_bytes = base64.b64decode(request.old_proof_b64)
+        verifier_bytes = base64.b64decode(old_verifier.verifier_b64)
+
+        signed_message = signature_bytes + challenge_bytes
+        nacl.bindings.crypto_sign_open(signed_message, verifier_bytes)
+    except nacl.exceptions.BadSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Old master key proof is invalid",
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Old master key verification failed",
+        )
+
+    # 2. Update the MasterKeyVerifier with new params
+    new_ver = request.new_verifier
+    old_verifier.version = new_ver.verifier_version
+    old_verifier.kdf_name = new_ver.kdf_params.name
+    old_verifier.m = new_ver.kdf_params.m
+    old_verifier.t = new_ver.kdf_params.t
+    old_verifier.p = new_ver.kdf_params.p
+    old_verifier.salt_b64 = new_ver.salt_b64
+    old_verifier.verifier_b64 = new_ver.verifier_b64
+    old_verifier.hint = new_ver.hint
+
+    # 3. Update the CryptoIdentity private keys
+    result = await db.execute(
+        select(CryptoIdentity).where(CryptoIdentity.user_id == current_user.id)
+    )
+    identity = result.scalar_one_or_none()
+    if identity:
+        identity.pk_ciphertext = (
+            request.new_private_keys_wrapped_by_master.ciphertext_b64
+        )
+        identity.pk_alg = request.new_private_keys_wrapped_by_master.alg
+        identity.pk_nonce = request.new_private_keys_wrapped_by_master.nonce_b64
+        identity.pk_aad = request.new_private_keys_wrapped_by_master.aad_b64
+        identity.pk_version = request.new_private_keys_wrapped_by_master.version
 
     await db.commit()
     return StatusOk()
@@ -237,6 +331,42 @@ async def verify_master_key(
         return schemas.MasterKeyVerifyResponse(valid=False)
     except Exception:
         return schemas.MasterKeyVerifyResponse(valid=False)
+
+
+@router.get("/crypto-identity", response_model=schemas.CryptoIdentityResponse)
+async def get_crypto_identity(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get the current user's crypto identity (public keys + wrapped private keys)."""
+    result = await db.execute(
+        select(CryptoIdentity).where(CryptoIdentity.user_id == current_user.id)
+    )
+    identity = result.scalar_one_or_none()
+    if not identity:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "error": {
+                    "code": "crypto_identity_not_found",
+                    "message": "No crypto identity found",
+                }
+            },
+        )
+
+    return schemas.CryptoIdentityResponse(
+        identity_version=identity.identity_version,
+        signing_public_key_b64=identity.signing_public_key_b64,
+        key_agreement_public_key_b64=identity.key_agreement_public_key_b64,
+        private_keys_wrapped_by_master=CipherEnvelope(
+            ciphertext_b64=identity.pk_ciphertext,
+            alg=identity.pk_alg,
+            nonce_b64=identity.pk_nonce,
+            aad_b64=identity.pk_aad or "",
+            version=identity.pk_version,
+        ),
+        device_label=identity.device_label,
+    )
 
 
 @router.put("/crypto-identity", response_model=StatusOk)

@@ -58,6 +58,14 @@ class CryptoIdentityUpsertRequest(BaseModel):
     device_label: str
 
 
+class CryptoIdentityResponse(BaseModel):
+    identity_version: int
+    signing_public_key_b64: str
+    key_agreement_public_key_b64: str
+    private_keys_wrapped_by_master: CipherEnvelope
+    device_label: str
+
+
 class StatusOk(BaseModel):
     status: str = "ok"
 
@@ -90,3 +98,13 @@ class TelegramLinkRequestResponse(BaseModel):
 class TelegramLinkStatusResponse(BaseModel):
     linked: bool
     chat_id: str | None = None
+
+
+# ─── Master Key Change ────────────────────────────────────────────────
+
+
+class MasterKeyChangeRequest(BaseModel):
+    old_challenge_id: str
+    old_proof_b64: str
+    new_verifier: MasterKeyVerifierUpsertRequest
+    new_private_keys_wrapped_by_master: CipherEnvelope
