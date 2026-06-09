@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from typing import List
 from datetime import datetime
 import os
+import httpx
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -397,3 +398,124 @@ async def get_audit_log(
     return AuditLogResponse(
         entries=entries, truncated=truncated, total_lines=total_lines
     )
+
+
+# ── Telegram Bot webhook management ────────────────────────────────────
+
+
+class TelegramWebhookInfo(BaseModel):
+    configured: bool
+    url: str | None = None
+    has_custom_certificate: bool = False
+    pending_update_count: int = 0
+    error: str | None = None
+
+
+@router.get("/telegram/webhook-status", response_model=TelegramWebhookInfo)
+async def get_telegram_webhook_status(
+    current_user: User = Depends(get_current_admin),
+):
+    """Get the current Telegram webhook configuration (admin only)."""
+    if not settings.TELEGRAM_BOT_TOKEN:
+        return TelegramWebhookInfo(
+            configured=False,
+            error="TELEGRAM_BOT_TOKEN is not set",
+        )
+
+    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/getWebhookInfo"
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.get(url, timeout=10)
+            data = resp.json()
+            if not data.get("ok"):
+                return TelegramWebhookInfo(
+                    configured=False,
+                    error=data.get("description", "Unknown error"),
+                )
+            result = data.get("result", {})
+            webhook_url = result.get("url", "")
+            return TelegramWebhookInfo(
+                configured=bool(webhook_url),
+                url=webhook_url or None,
+                has_custom_certificate=result.get("has_custom_certificate", False),
+                pending_update_count=result.get("pending_update_count", 0),
+            )
+    except Exception as e:
+        return TelegramWebhookInfo(
+            configured=False,
+            error=str(e),
+        )
+
+
+class SetTelegramWebhookRequest(BaseModel):
+    url: str
+
+
+class SetTelegramWebhookResponse(BaseModel):
+    ok: bool
+    description: str
+
+
+@router.post("/telegram/set-webhook", response_model=SetTelegramWebhookResponse)
+async def set_telegram_webhook(
+    request: SetTelegramWebhookRequest,
+    current_user: User = Depends(get_current_admin),
+):
+    """Set the Telegram bot webhook URL (admin only)."""
+    if not settings.TELEGRAM_BOT_TOKEN:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TELEGRAM_BOT_TOKEN is not set",
+        )
+
+    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/setWebhook"
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(
+                url,
+                json={"url": request.url},
+                timeout=10,
+            )
+            data = resp.json()
+            log_admin_action(
+                admin_id=str(current_user.id),
+                admin_email=str(current_user.email),
+                action="set_telegram_webhook",
+                extra={"url": request.url, "result": data.get("description", "")},
+            )
+            return SetTelegramWebhookResponse(
+                ok=data.get("ok", False),
+                description=data.get("description", "Unknown response"),
+            )
+    except Exception as e:
+        return SetTelegramWebhookResponse(ok=False, description=str(e))
+
+
+@router.post("/telegram/delete-webhook", response_model=SetTelegramWebhookResponse)
+async def delete_telegram_webhook(
+    current_user: User = Depends(get_current_admin),
+):
+    """Delete the Telegram bot webhook (admin only)."""
+    if not settings.TELEGRAM_BOT_TOKEN:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="TELEGRAM_BOT_TOKEN is not set",
+        )
+
+    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/deleteWebhook"
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(url, timeout=10)
+            data = resp.json()
+            log_admin_action(
+                admin_id=str(current_user.id),
+                admin_email=str(current_user.email),
+                action="delete_telegram_webhook",
+                extra={"result": data.get("description", "")},
+            )
+            return SetTelegramWebhookResponse(
+                ok=data.get("ok", False),
+                description=data.get("description", "Unknown response"),
+            )
+    except Exception as e:
+        return SetTelegramWebhookResponse(ok=False, description=str(e))
