@@ -28,8 +28,9 @@ _CLEANUP_STATEMENTS: list[str] = [
     # Telegram link codes — delete if expired (regardless of used/unused)
     "DELETE FROM telegram_link_codes WHERE expires_at < :cutoff",
     # Login records — keep only the most recent 200 per user (delete everything older)
-    # Uses a subquery to find the 200th most recent record per user
     "DELETE FROM login_records WHERE id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY created_at DESC) AS rn FROM login_records) ranked WHERE rn <= 200)",
+    # Prekeys — delete if claimed for > 7 days (used prekeys no longer needed)
+    "DELETE FROM prekeys WHERE claimed_by IS NOT NULL AND uploaded_at < :old_cutoff",
 ]
 
 
