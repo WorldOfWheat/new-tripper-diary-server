@@ -56,6 +56,9 @@ RATE_LIMITS: dict[str, tuple[int, int]] = {
     "/api/v1/auth/logout": (30, 60),  # 30 requests per minute
     "/api/v1/me/master-key/challenge": (30, 60),  # 30 requests per minute
     "/api/v1/me/master-key/verify": (20, 60),  # 20 requests per minute
+    "/api/v1/me/master-key/change": (10, 60),  # 10 requests per minute (sensitive)
+    "/api/v1/me/telegram": (20, 60),  # 20 requests per minute
+    "/api/v1/telegram": (300, 60),  # 300 requests per minute (Telegram bot webhook)
     "/api/v1/admin": (30, 60),  # 30 requests per minute
     "/api/v1/entries": (60, 60),  # 60 requests per minute
     "/api/v1/objects": (60, 60),  # 60 requests per minute
