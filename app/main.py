@@ -23,12 +23,27 @@ from app.models.base import Base
 import app.models  # ensure all models are registered
 
 
+from app.core.cleanup import run_periodic_cleanup
+import asyncio
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Create all tables on startup (development only — use alembic in production)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+    # Start background cleanup task
+    cleanup_task = asyncio.create_task(run_periodic_cleanup(engine))
+
     yield
+
+    # Cleanup on shutdown
+    cleanup_task.cancel()
+    try:
+        await cleanup_task
+    except asyncio.CancelledError:
+        pass
 
 
 app = FastAPI(
