@@ -142,57 +142,70 @@ async def presign_download(
 ):
     object_ids = [obj.object_id for obj in request.objects]
 
-    # Fetch all requested object metadata
+    # Fetch all requested object metadata that belongs to the current user
     result = await db.execute(
-        select(ObjectMeta).where(ObjectMeta.object_id.in_(object_ids))
+        select(ObjectMeta).where(
+            ObjectMeta.object_id.in_(object_ids),
+            ObjectMeta.user_id == current_user.id,
+        )
     )
-    metas = result.scalars().all()
-    meta_dict = {meta.object_id: meta for meta in metas}
+    owned_metas = result.scalars().all()
 
-    # For each requested object, verify the user has access
-    downloads = []
-    for item in request.objects:
-        meta = meta_dict.get(item.object_id)
-        if not meta:
-            continue
+    # For remaining object_ids, check if they are accessible via entries/shares
+    found_owned = {m.object_id for m in owned_metas}
+    remaining = [oid for oid in object_ids if oid not in found_owned]
 
-        # User owns the object
-        if meta.user_id == current_user.id:
-            downloads.append(_make_download(meta))
-            continue
-
-        # Find entries referencing this object via text_object_id
-        entry_result = await db.execute(
-            select(Entry).where(Entry.text_object_id == meta.object_id)
+    shared_metas: list[ObjectMeta] = []
+    if remaining:
+        result = await db.execute(
+            select(ObjectMeta).where(ObjectMeta.object_id.in_(remaining))
         )
-        text_entries = entry_result.scalars().all()
-        allowed = False
-        for e in text_entries:
-            if await _can_access_entry(e, current_user.id, db):
-                allowed = True
-                break
-        if allowed:
-            downloads.append(_make_download(meta))
-            continue
+        all_meta = result.scalars().all()
+        meta_dict = {m.object_id: m for m in all_meta}
 
-        # Check image_object_ids: fetch entries the user can access and check in Python
-        access_entries_result = await db.execute(
-            select(Entry).where(
-                or_(
-                    Entry.user_id == current_user.id,
-                    Entry.visibility == "public",
-                    Entry.visibility == "friends",
-                )
-            )
-        )
-        meta_id_str = str(meta.object_id)
-        for entry in access_entries_result.scalars().all():
-            if not await _can_access_entry(entry, current_user.id, db):
+        for oid in remaining:
+            meta = meta_dict.get(oid)
+            if not meta:
                 continue
-            img_ids = entry.image_object_ids or []
-            if meta_id_str in [str(i) for i in img_ids]:
-                downloads.append(_make_download(meta))
-                break
+
+            # Find entries referencing this object
+            allowed = False
+
+            # Check text_object_id
+            entry_result = await db.execute(
+                select(Entry).where(Entry.text_object_id == meta.object_id)
+            )
+            for e in entry_result.scalars().all():
+                if await _can_access_entry(e, current_user.id, db):
+                    allowed = True
+                    break
+
+            if not allowed:
+                # Check image_object_ids
+                entry_result = await db.execute(
+                    select(Entry).where(
+                        or_(
+                            Entry.user_id == meta.user_id,
+                            Entry.visibility == "public",
+                            Entry.visibility == "friends",
+                        )
+                    )
+                )
+                meta_id_str = str(meta.object_id)
+                for e in entry_result.scalars().all():
+                    if not await _can_access_entry(e, current_user.id, db):
+                        continue
+                    img_ids = e.image_object_ids or []
+                    if meta_id_str in [str(i) for i in img_ids]:
+                        allowed = True
+                        break
+
+            if allowed:
+                shared_metas.append(meta)
+
+    downloads = [_make_download(m) for m in owned_metas] + [
+        _make_download(m) for m in shared_metas
+    ]
 
     return schemas.PresignDownloadResponse(downloads=downloads)
 

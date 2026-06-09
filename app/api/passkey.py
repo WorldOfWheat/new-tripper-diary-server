@@ -205,9 +205,12 @@ async def passkey_register_complete(
             expected_origin=rp_origin,
         )
     except (InvalidRegistrationResponse, Exception) as e:
+        import logging
+
+        logging.getLogger(__name__).error("Passkey registration failed: %s", e)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Passkey registration verification failed: {e}",
+            detail="Passkey registration failed. Please try again.",
         )
 
     credential_b64 = request.credential["id"]
@@ -366,9 +369,12 @@ async def passkey_login_complete(
         await db.commit()
 
     except (InvalidAuthenticationResponse, Exception) as e:
+        import logging
+
+        logging.getLogger(__name__).error("Passkey authentication failed: %s", e)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Passkey authentication failed: {e}",
+            detail="Passkey authentication failed. Please try again.",
         )
 
     if matched_challenge_id:

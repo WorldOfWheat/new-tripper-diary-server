@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 import uvicorn
@@ -11,12 +11,15 @@ from app.api import (
     objects,
     entries,
     friends,
+    friend_secrets,
     shares,
     admin,
     passkey,
     telegram_bot,
 )
 from app.core.ratelimit import RateLimitMiddleware
+from app.core.request_logger import RequestLogMiddleware
+from app.core.error_handler import http_exception_handler, unhandled_exception_handler
 from app.core.config import settings
 from app.db.database import engine
 from app.models.base import Base
@@ -52,6 +55,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Register global exception handlers
+app.add_exception_handler(HTTPException, http_exception_handler)
+app.add_exception_handler(Exception, unhandled_exception_handler)
+
 
 # Security headers middleware
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -82,7 +89,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-# Rate limiting (inner — only applies to actual requests)
+# Request logging (outermost — logs every request before anything else)
+app.add_middleware(RequestLogMiddleware)
+
+# Rate limiting
 app.add_middleware(RateLimitMiddleware)
 
 # Security headers (inner — adds headers to all responses)
@@ -105,6 +115,7 @@ app.include_router(prekeys.router, prefix="/api/v1")
 app.include_router(objects.router, prefix="/api/v1")
 app.include_router(entries.router, prefix="/api/v1")
 app.include_router(friends.router, prefix="/api/v1")
+app.include_router(friend_secrets.router, prefix="/api/v1")
 app.include_router(shares.router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1")
 app.include_router(passkey.router, prefix="/api/v1")

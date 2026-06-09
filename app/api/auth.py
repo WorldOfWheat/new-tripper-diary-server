@@ -357,9 +357,10 @@ async def oauth_callback(
                 reason="google_token_exchange_failed",
                 provider="google",
             )
+            logger.error("Google token exchange failed: %s", e)
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Failed to exchange Google token: {e}",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="OAuth provider returned an error. Please try again later.",
             )
     elif request.provider == "keycloak":
         if (
@@ -387,9 +388,10 @@ async def oauth_callback(
                 reason="keycloak_token_exchange_failed",
                 provider="keycloak",
             )
+            logger.error("Keycloak token exchange failed: %s", e)
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Failed to exchange Keycloak token: {e}",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="OAuth provider returned an error. Please try again later.",
             )
     elif request.provider == "github":
         if not settings.GITHUB_CLIENT_ID or not settings.GITHUB_CLIENT_SECRET:
@@ -407,14 +409,15 @@ async def oauth_callback(
                 reason="github_token_exchange_failed",
                 provider="github",
             )
+            logger.error("GitHub token exchange failed: %s", e)
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Failed to exchange GitHub token: {e}",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="OAuth provider returned an error. Please try again later.",
             )
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported provider: {request.provider}",
+            detail="Unsupported OAuth provider.",
         )
 
     # Check if oauth account exists
