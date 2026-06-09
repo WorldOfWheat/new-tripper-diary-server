@@ -76,3 +76,17 @@ class LoginRecordItem(BaseModel):
 
 class LoginHistoryResponse(BaseModel):
     records: list[LoginRecordItem]
+
+
+# ─── Telegram Link ─────────────────────────────────────────────────────
+
+
+class TelegramLinkRequestResponse(BaseModel):
+    code: str
+    bot_username: str
+    expires_at: datetime
+
+
+class TelegramLinkStatusResponse(BaseModel):
+    linked: bool
+    chat_id: str | None = None

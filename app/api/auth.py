@@ -470,13 +470,14 @@ async def oauth_callback(
     await db.commit()
 
     # Fire-and-forget login notification
-    if user.email:
+    if user.email or user.telegram_chat_id:
         await send_login_notification(
-            email_to=user.email,
+            email_to=user.email or "",
             display_name=user.display_name,
             ip_address=ip,
             auth_method=f"oauth:{request.provider}",
             timestamp=login_record.created_at,
+            telegram_chat_id=user.telegram_chat_id,
         )
 
     set_access_token_cookie(response, access_token)

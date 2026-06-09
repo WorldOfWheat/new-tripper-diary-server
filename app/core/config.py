@@ -62,6 +62,11 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
     SMTP_FROM_ADDRESS: str = ""
 
+    # ── Telegram Bot ──────────────────────────────────────────────────────
+    TELEGRAM_BOT_TOKEN: str = ""
+    # The bot's username (without @) – used to display to users during linking
+    TELEGRAM_BOT_USERNAME: str = ""
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
     @property

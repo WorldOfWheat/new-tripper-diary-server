@@ -4,14 +4,22 @@ from sqlalchemy import select
 from datetime import datetime, timezone, timedelta
 import base64
 import os
+import secrets
 import nacl.bindings
 
 from app.schemas import me as schemas
 from app.schemas.core import StatusOk
 from app.db.database import get_db
-from app.models.user import User, MasterKeyChallenge, MasterKeyVerifier, LoginRecord
+from app.models.user import (
+    User,
+    MasterKeyChallenge,
+    MasterKeyVerifier,
+    LoginRecord,
+    TelegramLinkCode,
+)
 from app.models.crypto import CryptoIdentity
 from app.api.deps import get_current_user
+from app.core.config import settings
 
 router = APIRouter(prefix="/me", tags=["Me", "CryptoIdentity"])
 
@@ -100,6 +108,61 @@ async def upsert_master_key_verifier(
 
     await db.commit()
     return StatusOk()
+
+
+@router.post(
+    "/telegram/request-link", response_model=schemas.TelegramLinkRequestResponse
+)
+async def request_telegram_link(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate a one-time verification code for linking a Telegram account."""
+    if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_BOT_USERNAME:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Telegram bot is not configured",
+        )
+
+    # Invalidate any existing unused codes for this user
+    existing = await db.execute(
+        select(TelegramLinkCode).where(
+            TelegramLinkCode.user_id == current_user.id,
+            TelegramLinkCode.used == False,
+            TelegramLinkCode.expires_at > datetime.now(timezone.utc),
+        )
+    )
+    for code in existing.scalars().all():
+        code.used = True
+
+    # Generate a new code
+    code = secrets.token_hex(8)  # 16-char hex code
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    link_code = TelegramLinkCode(
+        user_id=current_user.id,
+        code=code,
+        expires_at=expires_at,
+    )
+    db.add(link_code)
+    await db.commit()
+
+    return schemas.TelegramLinkRequestResponse(
+        code=code,
+        bot_username=settings.TELEGRAM_BOT_USERNAME,
+        expires_at=expires_at,
+    )
+
+
+@router.get("/telegram/status", response_model=schemas.TelegramLinkStatusResponse)
+async def telegram_link_status(
+    current_user: User = Depends(get_current_user),
+):
+    """Check if the current user has a Telegram account linked."""
+    return schemas.TelegramLinkStatusResponse(
+        linked=bool(current_user.telegram_chat_id),
+        chat_id=current_user.telegram_chat_id,
+    )
 
 
 @router.get("/login-history", response_model=schemas.LoginHistoryResponse)

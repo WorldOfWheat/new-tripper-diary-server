@@ -5,6 +5,8 @@ from .user import (
     MasterKeyChallenge,
     MasterKeyVerifier,
     RefreshToken,
+    LoginRecord,
+    TelegramLinkCode,
 )
 from .crypto import CryptoIdentity, Prekey, FriendRequest, HandshakeMessage, Friendship
 from .entry import ObjectMeta, Entry, Share
