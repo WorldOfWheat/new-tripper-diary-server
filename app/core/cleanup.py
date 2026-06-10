@@ -37,8 +37,8 @@ _CLEANUP_STATEMENTS: list[str] = [
 async def cleanup_expired_records(engine: AsyncEngine) -> None:
     """Run all cleanup statements against the database."""
     now = datetime.now(timezone.utc)
-    cutoff_7d_ago = now.timestamp() - 7 * 24 * 3600
-    old_cutoff_str = datetime.fromtimestamp(cutoff_7d_ago, tz=timezone.utc).isoformat()
+    old_cutoff = now.timestamp() - 7 * 24 * 3600
+    old_cutoff_dt = datetime.fromtimestamp(old_cutoff, tz=timezone.utc)
 
     async with engine.connect() as conn:
         for sql in _CLEANUP_STATEMENTS:
@@ -46,10 +46,10 @@ async def cleanup_expired_records(engine: AsyncEngine) -> None:
                 if ":old_cutoff" in sql:
                     result = await conn.execute(
                         text(sql),
-                        {"cutoff": now.isoformat(), "old_cutoff": old_cutoff_str},
+                        {"cutoff": now, "old_cutoff": old_cutoff_dt},
                     )
                 else:
-                    result = await conn.execute(text(sql), {"cutoff": now.isoformat()})
+                    result = await conn.execute(text(sql), {"cutoff": now})
                 deleted = result.rowcount
                 if deleted:
                     logger.info("Cleanup: deleted %d rows (%s)", deleted, sql[:60])
