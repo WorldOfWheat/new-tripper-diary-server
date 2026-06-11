@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Integer, DateTime, ForeignKey, Uuid, Boolean
+from sqlalchemy import String, Integer, DateTime, ForeignKey, Uuid, Boolean, LargeBinary
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .base import Base
 
@@ -13,6 +13,7 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String(255))
     avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     token_version: Mapped[int] = mapped_column(Integer, default=0)
+    telegram_chat_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -25,6 +26,20 @@ class OAuthAccount(Base):
     provider: Mapped[str] = mapped_column(String(50))
     sub: Mapped[str] = mapped_column(String(255))
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+
+
+class PasskeyCredential(Base):
+    __tablename__ = "passkey_credentials"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    credential_id: Mapped[str] = mapped_column(String(512), unique=True, index=True)
+    public_key_b64: Mapped[str] = mapped_column(String(1024))
+    sign_count: Mapped[int] = mapped_column(Integer, default=0)
+    display_name: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
 
 
 class MasterKeyChallenge(Base):
@@ -53,3 +68,46 @@ class MasterKeyVerifier(Base):
     salt_b64: Mapped[str] = mapped_column(String)
     verifier_b64: Mapped[str] = mapped_column(String)
     hint: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class LoginRecord(Base):
+    __tablename__ = "login_records"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    ip_address: Mapped[str] = mapped_column(String(45))
+    auth_method: Mapped[str] = mapped_column(
+        String(50)
+    )  # e.g. "oauth:google", "oauth:github", "passkey"
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    jti: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class TelegramLinkCode(Base):
+    """One-time verification code for linking a Telegram account to a user."""
+
+    __tablename__ = "telegram_link_codes"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used: Mapped[bool] = mapped_column(Boolean, default=False)

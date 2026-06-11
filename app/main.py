@@ -1,12 +1,33 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 import uvicorn
 
-from app.api import auth, me, prekeys, objects, entries, friends, shares, admin
+from app.api import (
+    auth,
+    me,
+    prekeys,
+    objects,
+    entries,
+    friends,
+    friend_secrets,
+    shares,
+    admin,
+    passkey,
+    telegram_bot,
+)
+from app.core.ratelimit import RateLimitMiddleware
+from app.core.request_logger import RequestLogMiddleware
+from app.core.error_handler import http_exception_handler, unhandled_exception_handler
+from app.core.config import settings
 from app.db.database import engine
 from app.models.base import Base
 import app.models  # ensure all models are registered
+
+
+from app.core.cleanup import run_periodic_cleanup
+import asyncio
 
 
 @asynccontextmanager
@@ -14,7 +35,18 @@ async def lifespan(app: FastAPI):
     # Create all tables on startup (development only — use alembic in production)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+    # Start background cleanup task
+    cleanup_task = asyncio.create_task(run_periodic_cleanup(engine))
+
     yield
+
+    # Cleanup on shutdown
+    cleanup_task.cancel()
+    try:
+        await cleanup_task
+    except asyncio.CancelledError:
+        pass
 
 
 app = FastAPI(
@@ -23,10 +55,54 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration
+# Register global exception handlers
+app.add_exception_handler(HTTPException, http_exception_handler)
+app.add_exception_handler(Exception, unhandled_exception_handler)
+
+
+# Security headers middleware
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        response = await call_next(request)
+        # Skip security headers on CORS preflight responses
+        if request.method == "OPTIONS":
+            return response
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=63072000; includeSubDomains; preload"
+        )
+        response.headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=()"
+        )
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        # CSP for API responses: restrictive but no sandbox (breaks CORS preflight cookies)
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; "
+            "frame-src 'none'; "
+            "object-src 'none'; "
+            "base-uri 'none'; "
+            "form-action 'none'"
+        )
+        return response
+
+
+# Request logging (outermost — logs every request before anything else)
+app.add_middleware(RequestLogMiddleware)
+
+# Rate limiting
+app.add_middleware(RateLimitMiddleware)
+
+# Security headers (inner — adds headers to all responses)
+app.add_middleware(SecurityHeadersMiddleware)
+
+# CORS middleware must be the outermost (last added) so it handles OPTIONS preflights first
+cors_origins = settings.cors_origin_list
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -39,8 +115,11 @@ app.include_router(prekeys.router, prefix="/api/v1")
 app.include_router(objects.router, prefix="/api/v1")
 app.include_router(entries.router, prefix="/api/v1")
 app.include_router(friends.router, prefix="/api/v1")
+app.include_router(friend_secrets.router, prefix="/api/v1")
 app.include_router(shares.router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1")
+app.include_router(passkey.router, prefix="/api/v1")
+app.include_router(telegram_bot.router, prefix="/api/v1")
 
 
 @app.get("/health")

@@ -11,10 +11,31 @@ from app.models.user import User
 from app.models.crypto import FriendRequest, HandshakeMessage, Friendship
 from app.api.deps import get_current_user
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from typing import List
+import re
 
 router = APIRouter(prefix="/friends", tags=["Friends"])
+
+
+class SearchUsersRequest(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_search(cls, v: str) -> str:
+        """Require at least 3 chars before @ + @ + domain to prevent email enumeration."""
+        stripped = v.strip()
+        match = re.match(r"^(.{3,})@(.+)$", stripped)
+        if not match:
+            raise ValueError(
+                "Search must include at least 3 characters before '@' and a domain (e.g. 'abc@example')"
+            )
+        return stripped
+
+
+class SearchUsersResponse(BaseModel):
+    users: list[UserSummary]
 
 
 @router.post("/requests", response_model=schemas.CreateFriendRequestResponse)
@@ -276,14 +297,6 @@ async def list_friends(
         )
 
     return schemas.ListFriendsResponse(friends=friends)
-
-
-class SearchUsersRequest(BaseModel):
-    email: str
-
-
-class SearchUsersResponse(BaseModel):
-    users: list[UserSummary]
 
 
 @router.post("/search", response_model=SearchUsersResponse)

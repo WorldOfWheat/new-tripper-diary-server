@@ -53,7 +53,7 @@ GREETING_CIPHERTEXT = {
 
 @pytest.mark.asyncio
 async def test_friend_key_agreement_handshake_api(
-    client: AsyncClient, auth_headers: dict[str, str]
+    client: AsyncClient, auth_cookies: dict[str, str]
 ):
     """
     Test the full friend request + handshake message flow.
@@ -71,13 +71,13 @@ async def test_friend_key_agreement_handshake_api(
     res = await client.post("/api/v1/auth/oauth/callback", json=payload)
     assert res.status_code == 200
     friend_token = res.json()["access_token"]
-    friend_headers = {"Authorization": f"Bearer {friend_token}"}
+    friend_cookies = {"access_token": friend_token}
 
     # Get both user IDs
-    me_resp = await client.get("/api/v1/me", headers=auth_headers)
+    me_resp = await client.get("/api/v1/me", cookies=auth_cookies)
     user_a_id = me_resp.json()["user_id"]
 
-    me_resp = await client.get("/api/v1/me", headers=friend_headers)
+    me_resp = await client.get("/api/v1/me", cookies=friend_cookies)
     user_b_id = me_resp.json()["user_id"]
 
     # ── Step 1: User B sets up crypto identity ────────────────────────────
@@ -96,7 +96,7 @@ async def test_friend_key_agreement_handshake_api(
     res = await client.put(
         "/api/v1/me/crypto-identity",
         json=identity_payload,
-        headers=friend_headers,
+        cookies=friend_cookies,
     )
     assert res.status_code == 200
 
@@ -117,13 +117,13 @@ async def test_friend_key_agreement_handshake_api(
         ],
     }
     res = await client.post(
-        "/api/v1/me/prekeys", json=prekeys_payload, headers=friend_headers
+        "/api/v1/me/prekeys", json=prekeys_payload, cookies=friend_cookies
     )
     assert res.status_code == 200
     assert res.json()["accepted"] == 2
 
     # ── Step 3: Verify prekey status ───────────────────────────────────────
-    res = await client.get("/api/v1/me/prekeys/status", headers=friend_headers)
+    res = await client.get("/api/v1/me/prekeys/status", cookies=friend_cookies)
     assert res.status_code == 200
     assert res.json()["remaining_one_time_prekeys"] == 2
 
@@ -143,14 +143,14 @@ async def test_friend_key_agreement_handshake_api(
     res = await client.put(
         "/api/v1/me/crypto-identity",
         json=identity_payload_a,
-        headers=auth_headers,
+        cookies=auth_cookies,
     )
     assert res.status_code == 200
 
     # ── Step 5: User A claims one of User B's prekeys ──────────────────────
     claim_payload = {"user_id": user_b_id}
     res = await client.post(
-        "/api/v1/prekeys/claim", json=claim_payload, headers=auth_headers
+        "/api/v1/prekeys/claim", json=claim_payload, cookies=auth_cookies
     )
     assert res.status_code == 200
     claim_data = res.json()
@@ -162,12 +162,12 @@ async def test_friend_key_agreement_handshake_api(
     assert claim_data["one_time_prekey"]["prekey_id"] == 1
 
     # Verify remaining prekeys decreased
-    res = await client.get("/api/v1/me/prekeys/status", headers=friend_headers)
+    res = await client.get("/api/v1/me/prekeys/status", cookies=friend_cookies)
     assert res.json()["remaining_one_time_prekeys"] == 1
 
     # ── Step 6: User A gets User B's identity (without claiming prekey) ────
     res = await client.get(
-        f"/api/v1/prekeys/identity/{user_b_id}", headers=auth_headers
+        f"/api/v1/prekeys/identity/{user_b_id}", cookies=auth_cookies
     )
     assert res.status_code == 200
     identity_data = res.json()
@@ -193,7 +193,7 @@ async def test_friend_key_agreement_handshake_api(
         },
     }
     res = await client.post(
-        "/api/v1/friends/requests", json=freq_payload, headers=auth_headers
+        "/api/v1/friends/requests", json=freq_payload, cookies=auth_cookies
     )
     assert res.status_code == 200
     freq_data = res.json()
@@ -201,7 +201,7 @@ async def test_friend_key_agreement_handshake_api(
     assert freq_data["status"] == "pending"
 
     # ── Step 8: User B lists incoming requests ─────────────────────────────
-    res = await client.get("/api/v1/friends/requests/incoming", headers=friend_headers)
+    res = await client.get("/api/v1/friends/requests/incoming", cookies=friend_cookies)
     assert res.status_code == 200
     incoming = res.json()
     assert len(incoming["requests"]) == 1
@@ -211,7 +211,7 @@ async def test_friend_key_agreement_handshake_api(
     # ── Step 9: User B retrieves the handshake message ─────────────────────
     res = await client.get(
         f"/api/v1/friends/requests/{freq_id}/handshake-messages",
-        headers=friend_headers,
+        cookies=friend_cookies,
     )
     assert res.status_code == 200
     msgs = res.json()
@@ -244,7 +244,7 @@ async def test_friend_key_agreement_handshake_api(
     res = await client.post(
         f"/api/v1/friends/requests/{freq_id}/handshake-messages",
         json=reply_payload,
-        headers=friend_headers,
+        cookies=friend_cookies,
     )
     assert res.status_code == 200
     assert "message_id" in res.json()
@@ -252,7 +252,7 @@ async def test_friend_key_agreement_handshake_api(
     # ── Step 11: User A retrieves both messages ────────────────────────────
     res = await client.get(
         f"/api/v1/friends/requests/{freq_id}/handshake-messages",
-        headers=auth_headers,
+        cookies=auth_cookies,
     )
     assert res.status_code == 200
     msgs = res.json()
@@ -265,18 +265,18 @@ async def test_friend_key_agreement_handshake_api(
 
     # ── Step 12: User B accepts the friend request ─────────────────────────
     res = await client.post(
-        f"/api/v1/friends/requests/{freq_id}/accept", headers=friend_headers
+        f"/api/v1/friends/requests/{freq_id}/accept", cookies=friend_cookies
     )
     assert res.status_code == 200
 
     # ── Step 13: Verify friendships are created (bidirectional) ────────────
-    res = await client.get("/api/v1/friends", headers=auth_headers)
+    res = await client.get("/api/v1/friends", cookies=auth_cookies)
     assert res.status_code == 200
     friends_a = res.json()["friends"]
     assert len(friends_a) == 1
     assert friends_a[0]["user"]["user_id"] == user_b_id
 
-    res = await client.get("/api/v1/friends", headers=friend_headers)
+    res = await client.get("/api/v1/friends", cookies=friend_cookies)
     assert res.status_code == 200
     friends_b = res.json()["friends"]
     assert len(friends_b) == 1
@@ -305,7 +305,7 @@ async def test_friend_key_agreement_handshake_api(
             "image_object_ids": [],
         },
     }
-    res = await client.post("/api/v1/entries", json=entry_payload, headers=auth_headers)
+    res = await client.post("/api/v1/entries", json=entry_payload, cookies=auth_cookies)
     assert res.status_code == 200
     entry_id = res.json()["entry_id"]
 
@@ -319,12 +319,12 @@ async def test_friend_key_agreement_handshake_api(
             "version": 1,
         },
     }
-    res = await client.post("/api/v1/shares", json=share_payload, headers=auth_headers)
+    res = await client.post("/api/v1/shares", json=share_payload, cookies=auth_cookies)
     assert res.status_code == 200
 
     # ── Step 15: Friend retrieves the share key for the entry ──────────────
     res = await client.get(
-        f"/api/v1/entries/share-key/{entry_id}", headers=friend_headers
+        f"/api/v1/entries/share-key/{entry_id}", cookies=friend_cookies
     )
     assert res.status_code == 200
     share_key = res.json()
@@ -334,7 +334,7 @@ async def test_friend_key_agreement_handshake_api(
     )
 
     # ── Step 16: Friend retrieves incoming shares list ─────────────────────
-    res = await client.get("/api/v1/shares/incoming", headers=friend_headers)
+    res = await client.get("/api/v1/shares/incoming", cookies=friend_cookies)
     assert res.status_code == 200
     shares = res.json()["shares"]
     assert len(shares) == 1
@@ -342,7 +342,7 @@ async def test_friend_key_agreement_handshake_api(
     assert shares[0]["from_user"]["user_id"] == user_a_id
 
     # ── Step 17: Friend can see the entry in the friends wall ──────────────
-    res = await client.get("/api/v1/entries/friends", headers=friend_headers)
+    res = await client.get("/api/v1/entries/friends", cookies=friend_cookies)
     assert res.status_code == 200
     friend_entries = res.json()["entries"]
     assert len(friend_entries) >= 1
@@ -350,7 +350,7 @@ async def test_friend_key_agreement_handshake_api(
     assert entry_id in entry_ids
 
     # ── Step 18: Friend can view the entry detail ──────────────────────────
-    res = await client.get(f"/api/v1/entries/{entry_id}", headers=friend_headers)
+    res = await client.get(f"/api/v1/entries/{entry_id}", cookies=friend_cookies)
     assert res.status_code == 200
     entry_detail = res.json()
     assert entry_detail["entry_id"] == entry_id
@@ -361,7 +361,7 @@ async def test_friend_key_agreement_handshake_api(
 
 @pytest.mark.asyncio
 async def test_friend_request_rejection(
-    client: AsyncClient, auth_headers: dict[str, str]
+    client: AsyncClient, auth_cookies: dict[str, str]
 ):
     """Test that friend request rejection works correctly."""
     # Create User B
@@ -372,7 +372,7 @@ async def test_friend_request_rejection(
     }
     res = await client.post("/api/v1/auth/oauth/callback", json=payload)
     friend_token = res.json()["access_token"]
-    friend_headers = {"Authorization": f"Bearer {friend_token}"}
+    friend_cookies = {"access_token": friend_token}
     friend_id = res.json()["user"]["user_id"]
 
     # Send friend request (with minimal valid data)
@@ -393,28 +393,28 @@ async def test_friend_request_rejection(
         },
     }
     res = await client.post(
-        "/api/v1/friends/requests", json=freq_payload, headers=auth_headers
+        "/api/v1/friends/requests", json=freq_payload, cookies=auth_cookies
     )
     freq_id = res.json()["friend_request_id"]
 
     # Reject the request
     res = await client.post(
-        f"/api/v1/friends/requests/{freq_id}/reject", headers=friend_headers
+        f"/api/v1/friends/requests/{freq_id}/reject", cookies=friend_cookies
     )
     assert res.status_code == 200
 
     # Verify request no longer appears as incoming
-    res = await client.get("/api/v1/friends/requests/incoming", headers=friend_headers)
+    res = await client.get("/api/v1/friends/requests/incoming", cookies=friend_cookies)
     assert len(res.json()["requests"]) == 0
 
     # Verify no friendship created
-    res = await client.get("/api/v1/friends", headers=auth_headers)
+    res = await client.get("/api/v1/friends", cookies=auth_cookies)
     assert len(res.json()["friends"]) == 0
 
 
 @pytest.mark.asyncio
 async def test_friend_request_unauthorized_access(
-    client: AsyncClient, auth_headers: dict[str, str]
+    client: AsyncClient, auth_cookies: dict[str, str]
 ):
     """Test that unauthorized access to friend request endpoints is blocked."""
 
@@ -430,11 +430,11 @@ async def test_friend_request_unauthorized_access(
 
     token_b = await make_user("mock_unauth_b")
     token_c = await make_user("mock_unauth_c")
-    headers_b = {"Authorization": f"Bearer {token_b}"}
-    headers_c = {"Authorization": f"Bearer {token_c}"}
+    cookies_b = {"access_token": token_b}
+    cookies_c = {"access_token": token_c}
 
     # Get user B's ID
-    me_resp = await client.get("/api/v1/me", headers=headers_b)
+    me_resp = await client.get("/api/v1/me", cookies=cookies_b)
     user_b_id = me_resp.json()["user_id"]
 
     # User A sends request to B
@@ -455,33 +455,33 @@ async def test_friend_request_unauthorized_access(
         },
     }
     res = await client.post(
-        "/api/v1/friends/requests", json=freq_payload, headers=auth_headers
+        "/api/v1/friends/requests", json=freq_payload, cookies=auth_cookies
     )
     freq_id = res.json()["friend_request_id"]
 
     # User C (not the recipient) tries to accept → should fail
     res = await client.post(
-        f"/api/v1/friends/requests/{freq_id}/accept", headers=headers_c
+        f"/api/v1/friends/requests/{freq_id}/accept", cookies=cookies_c
     )
     assert res.status_code == 404
 
     # User C tries to reject → should fail
     res = await client.post(
-        f"/api/v1/friends/requests/{freq_id}/reject", headers=headers_c
+        f"/api/v1/friends/requests/{freq_id}/reject", cookies=cookies_c
     )
     assert res.status_code == 404
 
     # User C tries to view incoming requests → should not see A→B request
-    res = await client.get("/api/v1/friends/requests/incoming", headers=headers_c)
+    res = await client.get("/api/v1/friends/requests/incoming", cookies=cookies_c)
     assert len(res.json()["requests"]) == 0
 
 
 @pytest.mark.asyncio
 async def test_friend_share_key_not_found(
-    client: AsyncClient, auth_headers: dict[str, str]
+    client: AsyncClient, auth_cookies: dict[str, str]
 ):
     """Test that requesting a share key for an unshared entry returns 404."""
-    # Create an entry (for test_user via auth_headers)
+    # Create an entry (for test_user via auth_cookies)
     entry_payload = {
         "title": "Private Entry",
         "starred": False,
@@ -503,7 +503,7 @@ async def test_friend_share_key_not_found(
             "image_object_ids": [],
         },
     }
-    res = await client.post("/api/v1/entries", json=entry_payload, headers=auth_headers)
+    res = await client.post("/api/v1/entries", json=entry_payload, cookies=auth_cookies)
     entry_id = res.json()["entry_id"]
 
     # Create another user who wasn't shared with
@@ -513,10 +513,10 @@ async def test_friend_share_key_not_found(
         "redirect_uri": "http://localhost/callback",
     }
     res = await client.post("/api/v1/auth/oauth/callback", json=payload)
-    other_headers = {"Authorization": f"Bearer {res.json()['access_token']}"}
+    other_cookies = {"access_token": res.json()["access_token"]}
 
     # Try to get share key → should 404
     res = await client.get(
-        f"/api/v1/entries/share-key/{entry_id}", headers=other_headers
+        f"/api/v1/entries/share-key/{entry_id}", cookies=other_cookies
     )
     assert res.status_code == 404
