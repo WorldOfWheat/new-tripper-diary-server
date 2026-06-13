@@ -78,6 +78,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "camera=(), microphone=(), geolocation=()"
         )
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        # Prevents Cloudflare / CDNs from caching API responses with stale CORS headers
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Vary"] = "Origin"
         # CSP for API responses: restrictive but no sandbox (breaks CORS preflight cookies)
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; "
