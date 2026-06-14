@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from uuid import UUID
 
 from app.schemas.core import StatusOk
@@ -190,13 +190,6 @@ async def delete_user(
     for item in result.scalars().all():
         await db.delete(item)
 
-    # Handshake messages (as sender)
-    result = await db.execute(
-        select(HandshakeMessage).where(HandshakeMessage.sender_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
     # Friend requests (as from or to)
     result = await db.execute(
         select(FriendRequest).where(
@@ -204,7 +197,18 @@ async def delete_user(
             | (FriendRequest.to_user_id == user_id)
         )
     )
-    for item in result.scalars().all():
+    friend_requests = result.scalars().all()
+    friend_request_ids = [fr.friend_request_id for fr in friend_requests]
+
+    # Delete handshake messages referencing these friend requests first
+    if friend_request_ids:
+        await db.execute(
+            delete(HandshakeMessage).where(
+                HandshakeMessage.friend_request_id.in_(friend_request_ids)
+            )
+        )
+
+    for item in friend_requests:
         await db.delete(item)
 
     # Friendships
