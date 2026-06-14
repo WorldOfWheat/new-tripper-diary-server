@@ -67,6 +67,7 @@ async def test_friend_key_agreement_handshake_api(
         "provider": "google",
         "code": "mock_friend_key_user_b",
         "redirect_uri": "http://localhost/callback",
+        "state": "mock_state_token",
     }
     res = await client.post("/api/v1/auth/oauth/callback", json=payload)
     assert res.status_code == 200
@@ -369,6 +370,7 @@ async def test_friend_request_rejection(
         "provider": "google",
         "code": "mock_reject_user_b",
         "redirect_uri": "http://localhost/callback",
+        "state": "mock_state_token",
     }
     res = await client.post("/api/v1/auth/oauth/callback", json=payload)
     friend_token = res.json()["access_token"]
@@ -424,6 +426,7 @@ async def test_friend_request_unauthorized_access(
             "provider": "google",
             "code": code,
             "redirect_uri": "http://localhost/callback",
+            "state": "mock_state_token",
         }
         res = await client.post("/api/v1/auth/oauth/callback", json=payload)
         return res.json()["access_token"]
@@ -511,6 +514,7 @@ async def test_friend_share_key_not_found(
         "provider": "google",
         "code": "mock_no_share_user",
         "redirect_uri": "http://localhost/callback",
+        "state": "mock_state_token",
     }
     res = await client.post("/api/v1/auth/oauth/callback", json=payload)
     other_cookies = {"access_token": res.json()["access_token"]}
