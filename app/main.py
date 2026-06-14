@@ -50,18 +50,22 @@ from app.api import (
 from app.core.ratelimit import RateLimitMiddleware
 from app.core.request_logger import RequestLogMiddleware
 from app.core.error_handler import http_exception_handler, unhandled_exception_handler
-from app.core.config import settings
+from app.core.config import settings  # noqa: E402
 from app.db.database import engine
 from app.models.base import Base
 import app.models  # ensure all models are registered
 
 
 from app.core.cleanup import run_periodic_cleanup
+from app.core.startup_check import perform_startup_checks
 import asyncio
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Run startup self-checks
+    await perform_startup_checks(COMMIT_HASH)
+
     # Create all tables on startup (development only — use alembic in production)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

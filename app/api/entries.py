@@ -185,21 +185,30 @@ async def list_friends_entries(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """List entries shared with friends (visibility='friends' or 'public')."""
-    # Get friends' user IDs
-    friend_stmt = select(Friendship.user2_id).where(
-        Friendship.user1_id == current_user.id
-    )
-    friend_result = await db.execute(friend_stmt)
-    friend_ids = [row[0] for row in friend_result.all()]
-
-    if not friend_ids:
-        return schemas.ListEntriesResponse(entries=[])
+    """List entries shared with friends (visibility='friends' or 'public').
+    Only shows entries created after the friendship was established."""
 
     stmt = (
         select(Entry)
+        .distinct()
+        .join(
+            Friendship,
+            and_(
+                or_(
+                    and_(
+                        Friendship.user1_id == current_user.id,
+                        Friendship.user2_id == Entry.user_id,
+                    ),
+                    and_(
+                        Friendship.user1_id == Entry.user_id,
+                        Friendship.user2_id == current_user.id,
+                    ),
+                ),
+                Entry.created_at
+                >= Friendship.created_at,  # Only entries after friendship
+            ),
+        )
         .where(
-            Entry.user_id.in_(friend_ids),
             or_(Entry.visibility == "friends", Entry.visibility == "public"),
         )
         .order_by(Entry.occurred_on.desc(), Entry.created_at.desc())
