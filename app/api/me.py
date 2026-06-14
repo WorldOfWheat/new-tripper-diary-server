@@ -259,6 +259,33 @@ async def telegram_link_status(
     )
 
 
+@router.post("/telegram/unlink", response_model=schemas.TelegramUnlinkResponse)
+async def unlink_telegram(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unlink the current user's Telegram account.
+
+    Removes the Telegram chat ID so login notifications are no longer sent
+    via Telegram.
+    """
+    if not current_user.telegram_chat_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "error": {
+                    "code": "telegram_not_linked",
+                    "message": "No Telegram account is currently linked",
+                }
+            },
+        )
+
+    current_user.telegram_chat_id = None
+    await db.commit()
+
+    return schemas.TelegramUnlinkResponse()
+
+
 @router.get("/login-history", response_model=schemas.LoginHistoryResponse)
 async def get_login_history(
     current_user: User = Depends(get_current_user),

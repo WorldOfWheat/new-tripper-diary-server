@@ -100,6 +100,11 @@ class TelegramLinkStatusResponse(BaseModel):
     chat_id: str | None = None
 
 
+class TelegramUnlinkResponse(BaseModel):
+    status: str = "ok"
+    message: str = "Telegram account unlinked successfully"
+
+
 # ─── Master Key Change ────────────────────────────────────────────────
 
 
