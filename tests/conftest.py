@@ -109,8 +109,22 @@ def _mock_github_exchange(code: str, redirect_uri: str) -> dict:
 
 @pytest.fixture(autouse=True)
 def _patch_oauth_exchange():
-    """Automatically patch OAuth exchange functions so tests don't hit real providers."""
+    """Automatically patch OAuth exchange functions and config so tests don't hit real providers."""
     with (
+        patch("app.core.config.settings.GOOGLE_CLIENT_ID", "test-google-client-id"),
+        patch(
+            "app.core.config.settings.GOOGLE_CLIENT_SECRET", "test-google-client-secret"
+        ),
+        patch(
+            "app.core.config.settings.GOOGLE_REDIRECT_URI", "http://localhost/callback"
+        ),
+        patch("app.core.config.settings.GITHUB_CLIENT_ID", "test-github-client-id"),
+        patch(
+            "app.core.config.settings.GITHUB_CLIENT_SECRET", "test-github-client-secret"
+        ),
+        patch(
+            "app.core.config.settings.GITHUB_REDIRECT_URI", "http://localhost/callback"
+        ),
         patch(
             "app.api.auth._exchange_google_token",
             side_effect=_mock_google_exchange,
@@ -118,6 +132,10 @@ def _patch_oauth_exchange():
         patch(
             "app.api.auth._exchange_github_token",
             side_effect=_mock_github_exchange,
+        ),
+        patch(
+            "app.api.auth._validate_oauth_state",
+            return_value=True,
         ),
     ):
         yield

@@ -70,6 +70,12 @@ class ListEntriesResponse(BaseModel):
     next_cursor: str | None = None
 
 
+class EntryDatesResponse(BaseModel):
+    """Lightweight response containing only entry dates for calendar highlighting."""
+
+    dates: list[date]
+
+
 class PatchEntryRequest(BaseModel):
     title: str | None = None
     starred: bool | None = None

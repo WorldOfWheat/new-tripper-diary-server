@@ -21,6 +21,7 @@ async def test_oauth_callback(client: AsyncClient):
         "provider": "google",
         "code": "mock_auth_code",
         "redirect_uri": "http://localhost/callback",
+        "state": "mock_state_token",
     }
     response = await client.post("/api/v1/auth/oauth/callback", json=payload)
     assert response.status_code == 200

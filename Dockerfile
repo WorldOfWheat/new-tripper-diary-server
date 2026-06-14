@@ -1,3 +1,6 @@
+# Build-time arguments
+ARG GIT_COMMIT=unknown
+
 # ===== Stage 1: Base =====
 FROM python:3.14-slim-bookworm AS base
 
@@ -17,6 +20,8 @@ COPY . .
 # ===== Stage 2: Production =====
 FROM python:3.14-slim-bookworm AS production
 
+ARG GIT_COMMIT
+
 # Install ca-certificates for HTTPS / S3 calls
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -33,6 +38,9 @@ COPY --from=base /app/app /app/app
 COPY --from=base /app/alembic /app/alembic
 COPY --from=base /app/alembic.ini /app/alembic.ini
 COPY --from=base /app/pyproject.toml /app/pyproject.toml
+
+# Inject commit hash as env var for the app to read at runtime
+ENV GIT_COMMIT=$GIT_COMMIT
 
 # Ensure the virtual env is active by default
 ENV PATH="/app/.venv/bin:$PATH"
