@@ -1,8 +1,30 @@
+import os
+import subprocess
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 import uvicorn
+
+
+def _get_commit_hash() -> str:
+    """Get the current Git commit hash for use as version string."""
+    commit = os.environ.get("GIT_COMMIT")
+    if commit:
+        return commit
+    try:
+        return (
+            subprocess.check_output(
+                ["git", "rev-parse", "--short", "HEAD"],
+                stderr=subprocess.DEVNULL,
+                cwd=os.path.dirname(os.path.abspath(__file__)),
+            )
+            .decode()
+            .strip()
+        )
+    except Exception:
+        return "unknown"
+
 
 from app.api import (
     auth,
@@ -51,7 +73,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="E2EE Journal API",
-    version="0.1.0",
+    version=_get_commit_hash(),
     lifespan=lifespan,
 )
 
