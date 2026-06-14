@@ -315,6 +315,26 @@ async def get_entry_share_key(
     )
 
 
+@router.get("/dates", response_model=schemas.EntryDatesResponse)
+async def list_entry_dates(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lightweight endpoint that returns only entry dates for calendar highlighting.
+
+    This is significantly faster than fetching full entry summaries.
+    """
+    stmt = (
+        select(Entry.occurred_on)
+        .where(Entry.user_id == current_user.id)
+        .distinct()
+        .order_by(Entry.occurred_on.desc())
+    )
+    result = await db.execute(stmt)
+    dates = [row[0] for row in result.all()]
+    return schemas.EntryDatesResponse(dates=dates)
+
+
 @router.get("/public", response_model=schemas.ListEntriesResponse)
 async def list_public_entries(
     limit: int = Query(50, ge=1, le=200),
