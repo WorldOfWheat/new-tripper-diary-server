@@ -153,6 +153,31 @@ async def delete_user(
     for item in result.scalars().all():
         await db.delete(item)
 
+    # Login records
+    from app.models.user import LoginRecord
+
+    result = await db.execute(select(LoginRecord).where(LoginRecord.user_id == user_id))
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Refresh tokens
+    from app.models.user import RefreshToken
+
+    result = await db.execute(
+        select(RefreshToken).where(RefreshToken.user_id == user_id)
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Telegram link codes
+    from app.models.user import TelegramLinkCode
+
+    result = await db.execute(
+        select(TelegramLinkCode).where(TelegramLinkCode.user_id == user_id)
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
     # Crypto identity
     result = await db.execute(
         select(CryptoIdentity).where(CryptoIdentity.user_id == user_id)
