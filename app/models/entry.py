@@ -1,6 +1,7 @@
 import uuid
 from datetime import datetime, date, timezone
-from sqlalchemy import String, Integer, DateTime, Date, ForeignKey, Uuid, Boolean, JSON
+from sqlalchemy import String, Integer, DateTime, Date, ForeignKey, Uuid, Boolean
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base
 
@@ -56,7 +57,7 @@ class Entry(Base):
     word_count: Mapped[int] = mapped_column(Integer, default=0)
 
     text_object_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    image_object_ids: Mapped[list] = mapped_column(JSON)
+    image_object_ids: Mapped[list] = mapped_column(JSONB)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
