@@ -229,6 +229,26 @@ async def delete_user(
     for item in result.scalars().all():
         await db.delete(item)
 
+    # Passkey credentials
+    from app.models.user import PasskeyCredential
+
+    result = await db.execute(
+        select(PasskeyCredential).where(PasskeyCredential.user_id == user_id)
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Shares (both as from_user and to_user)
+    from app.models.entry import Share
+
+    result = await db.execute(
+        select(Share).where(
+            (Share.from_user_id == user_id) | (Share.to_user_id == user_id)
+        )
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
     # Delete S3 objects (both from S3 bucket and database records)
     s3_client = get_s3_client()
     result = await db.execute(select(ObjectMeta).where(ObjectMeta.user_id == user_id))
