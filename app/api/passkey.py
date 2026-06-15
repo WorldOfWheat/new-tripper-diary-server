@@ -259,12 +259,12 @@ async def passkey_login_begin(
         user_verification=UserVerificationRequirement.PREFERRED,
     )
 
-    # Store the challenge as base64 string for easy comparison
+    # Store the challenge as raw bytes (the webauthn library expects raw bytes for verification)
     challenge_b64 = base64.b64encode(authentication_options.challenge).decode("utf-8")
 
     challenge_id = str(uuid.uuid4())
     _pending_authentications[challenge_id] = {
-        "challenge": challenge_b64,
+        "challenge": authentication_options.challenge,  # Store raw bytes, not base64
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -308,22 +308,29 @@ async def passkey_login_complete(
             detail="User not found.",
         )
 
-    # Decode clientDataJSON to extract the challenge string
+    # Decode clientDataJSON to extract the challenge (base64url-encoded per WebAuthn spec)
     client_data_json = request.credential["response"]["clientDataJSON"]
     client_data_bytes = base64.b64decode(client_data_json)
     client_data = json.loads(client_data_bytes)
-    client_challenge = client_data.get("challenge", "")
+    client_challenge_b64url = client_data.get("challenge", "")
 
-    # Find the matching pending challenge
+    # Find the matching pending challenge by comparing raw bytes
     matched_challenge_id = None
-    challenge_str = None
+    challenge_bytes = None
     for cid, auth_state in list(_pending_authentications.items()):
-        if auth_state["challenge"] == client_challenge:
+        stored_challenge = auth_state["challenge"]
+        # clientDataJSON.challenge is base64url-encoded (RFC 4648 §5, no padding)
+        # Add padding then use urlsafe_b64decode to handle URL-safe characters
+        padding = 4 - len(client_challenge_b64url) % 4
+        if padding != 4:
+            client_challenge_b64url += "=" * padding
+        decoded_client_challenge = base64.urlsafe_b64decode(client_challenge_b64url)
+        if stored_challenge == decoded_client_challenge:
             matched_challenge_id = cid
-            challenge_str = auth_state["challenge"]
+            challenge_bytes = stored_challenge
             break
 
-    if not challenge_str:
+    if not challenge_bytes:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey authentication failed. No matching challenge found.",
@@ -357,7 +364,7 @@ async def passkey_login_complete(
 
         verification = verify_authentication_response(
             credential=authentication_credential,
-            expected_challenge=challenge_str,
+            expected_challenge=challenge_bytes,
             expected_rp_id=rp_id,
             expected_origin=rp_origin,
             credential_public_key=stored_pub_key,
