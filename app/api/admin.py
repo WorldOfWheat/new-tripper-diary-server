@@ -265,10 +265,14 @@ async def delete_user(
 
     # Also delete shares that reference this user's entries
     # (e.g. another user shares this user's entry with someone else)
-    subq = select(Entry.entry_id).where(Entry.user_id == user_id).scalar_subquery()
-    result = await db.execute(select(Share).where(Share.entry_id.in_(subq)))
-    for item in result.scalars().all():
-        await db.delete(item)
+    # Use a direct DELETE statement (not ORM delete) so it executes immediately,
+    # avoiding the FK violation: the entries are also pending deletion and a
+    # subquery would see zero matching rows at flush time.
+    await db.execute(
+        delete(Share).where(
+            Share.entry_id.in_(select(Entry.entry_id).where(Entry.user_id == user_id))
+        )
+    )
 
     # Delete S3 objects (both from S3 bucket and database records)
     s3_client = get_s3_client()
