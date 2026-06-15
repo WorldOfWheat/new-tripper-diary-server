@@ -238,6 +238,17 @@ async def delete_user(
     for item in result.scalars().all():
         await db.delete(item)
 
+    # Friend secrets (both as user_id and friend_user_id)
+    from app.models.crypto import FriendSecret
+
+    result = await db.execute(
+        select(FriendSecret).where(
+            (FriendSecret.user_id == user_id) | (FriendSecret.friend_user_id == user_id)
+        )
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
     # Shares (both as from_user and to_user)
     from app.models.entry import Share
 
