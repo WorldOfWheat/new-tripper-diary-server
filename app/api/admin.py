@@ -185,10 +185,13 @@ async def delete_user(
     for item in result.scalars().all():
         await db.delete(item)
 
-    # Prekeys
+    # Prekeys (as owner, and clear claimed_by references)
     result = await db.execute(select(Prekey).where(Prekey.user_id == user_id))
     for item in result.scalars().all():
         await db.delete(item)
+
+    # Clear claimed_by references on prekeys claimed by this user
+    await db.execute(delete(Prekey).where(Prekey.claimed_by == user_id))
 
     # Friend requests (as from or to)
     result = await db.execute(
