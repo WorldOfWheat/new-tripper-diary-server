@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, or_, text
 from uuid import UUID
 
 from app.schemas.core import StatusOk
@@ -14,16 +14,103 @@ from app.models.crypto import (
     Friendship,
 )
 from app.models.entry import Entry, ObjectMeta
+from app.models.user import LoginRecord
 from app.api.deps import get_current_admin
 from app.core.config import settings
 from app.core.s3 import get_s3_client
 from app.core.audit_logger import log_admin_action
+from app.core.email import send_admin_action_notification
 
 from pydantic import BaseModel
 from typing import List
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 import os
+import uuid as uuid_lib
+import logging
 import httpx
+
+
+logger = logging.getLogger(__name__)
+
+
+# ── Helper: notify all admins via Telegram ──────────────────────────────
+
+
+_ADMIN_ACTION_LABELS: dict[str, str] = {
+    "delete_user": "🗑️ Delete User",
+    "reset_master_key": "🔑 Reset Master Key",
+    "delete_public_entry": "📝 Delete Public Entry",
+    "set_telegram_webhook": "🤖 Set Telegram Webhook",
+    "delete_telegram_webhook": "🤖 Delete Telegram Webhook",
+    "cleanup_s3_orphans": "🧹 Cleanup S3 Orphans",
+}
+
+
+async def _send_telegram_message(chat_id: str, text: str) -> None:
+    """Send a plain message to a Telegram chat via Bot API (fire-and-forget)."""
+    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
+    try:
+        async with httpx.AsyncClient() as client:
+            await client.post(
+                url,
+                json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"},
+                timeout=10,
+            )
+    except Exception as e:
+        logger.warning("Failed to send Telegram message to %s: %s", chat_id, e)
+
+
+async def _notify_admins_telegram(
+    db: AsyncSession,
+    actor_email: str | None,
+    action: str,
+    admin_id: str,
+    details: str,
+) -> None:
+    """Send a Telegram notification about an admin action to all admins who have linked Telegram.
+
+    Fire-and-forget — failures are logged but not propagated.
+    """
+    if not settings.TELEGRAM_BOT_TOKEN:
+        return
+
+    # Find all admin users that have linked Telegram
+    admin_emails = [
+        e.strip().lower() for e in settings.ADMIN_EMAILS.split(",") if e.strip()
+    ]
+    if not admin_emails:
+        return
+
+    result = await db.execute(
+        select(User).where(
+            User.email.isnot(None),
+            User.telegram_chat_id.isnot(None),
+        )
+    )
+    admin_users = [
+        u for u in result.scalars().all() if u.email and u.email.lower() in admin_emails
+    ]
+
+    if not admin_users:
+        return
+
+    action_label = _ADMIN_ACTION_LABELS.get(action, action.replace("_", " ").title())
+
+    text = (
+        f"🔐 *Admin Action Logged*\n\n"
+        f"• Admin: {actor_email or admin_id[:8]}\n"
+        f"• Action: {action_label}\n"
+        f"• Details: {details}"
+    )
+
+    tasks = []
+    for admin_user in admin_users:
+        tasks.append(_send_telegram_message(admin_user.telegram_chat_id, text))
+
+    import asyncio
+
+    await asyncio.gather(*tasks, return_exceptions=True)
+
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -129,6 +216,15 @@ async def delete_user(
     # Increment token_version to force re-login
     user.token_version += 1
 
+    # Fire-and-forget notification to the deleted user
+    await send_admin_action_notification(
+        email_to=user.email,
+        display_name=user.display_name,
+        action="delete_user",
+        action_details=f"Your account has been deleted by an administrator.",
+        telegram_chat_id=user.telegram_chat_id,
+    )
+
     # Audit log
     log_admin_action(
         admin_id=str(current_user.id),
@@ -136,6 +232,15 @@ async def delete_user(
         action="delete_user",
         target_user_id=str(user_id),
         target_email=user.email,
+    )
+
+    # Notify all admins via Telegram
+    await _notify_admins_telegram(
+        db=db,
+        actor_email=current_user.email,
+        action="delete_user",
+        admin_id=str(current_user.id),
+        details=f"Deleted user {user.email or user.display_name} ({user_id})",
     )
 
     # Manually delete related records
@@ -154,8 +259,6 @@ async def delete_user(
         await db.delete(item)
 
     # Login records
-    from app.models.user import LoginRecord
-
     result = await db.execute(select(LoginRecord).where(LoginRecord.user_id == user_id))
     for item in result.scalars().all():
         await db.delete(item)
@@ -336,6 +439,67 @@ async def list_user_entries(
     return ListUserEntriesResponse(entries=items)
 
 
+class LoginRecordItem(BaseModel):
+    id: UUID
+    ip_address: str
+    auth_method: str
+    created_at: datetime
+
+
+class ListLoginRecordsResponse(BaseModel):
+    login_records: list[LoginRecordItem]
+
+
+@router.get("/users/{user_id}/login-records", response_model=ListLoginRecordsResponse)
+async def list_user_login_records(
+    user_id: UUID,
+    current_user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+    limit: int = 50,
+    offset: int = 0,
+):
+    """List login records for a specific user (admin only).
+
+    Returns records ordered newest-first.
+    """
+    # Verify user exists
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+
+    # Clamp pagination
+    if limit < 1:
+        limit = 50
+    if limit > 200:
+        limit = 200
+    if offset < 0:
+        offset = 0
+
+    result = await db.execute(
+        select(LoginRecord)
+        .where(LoginRecord.user_id == user_id)
+        .order_by(LoginRecord.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    records = result.scalars().all()
+
+    items = [
+        LoginRecordItem(
+            id=r.id,
+            ip_address=r.ip_address,
+            auth_method=r.auth_method,
+            created_at=r.created_at,
+        )
+        for r in records
+    ]
+
+    return ListLoginRecordsResponse(login_records=items)
+
+
 @router.delete("/entries/{entry_id}", response_model=StatusOk)
 async def delete_public_entry(
     entry_id: UUID,
@@ -361,6 +525,16 @@ async def delete_public_entry(
     owner_result = await db.execute(select(User).where(User.id == entry.user_id))
     owner = owner_result.scalar_one_or_none()
 
+    # Fire-and-forget notification to the entry owner
+    if owner:
+        await send_admin_action_notification(
+            email_to=owner.email,
+            display_name=owner.display_name,
+            action="delete_public_entry",
+            action_details=f'Your public entry "{entry.title}" has been deleted by an administrator.',
+            telegram_chat_id=owner.telegram_chat_id,
+        )
+
     # Audit log
     log_admin_action(
         admin_id=str(current_user.id),
@@ -371,93 +545,16 @@ async def delete_public_entry(
         extra={"entry_id": str(entry_id), "entry_title": entry.title},
     )
 
-    await db.delete(entry)
-    await db.commit()
-    return StatusOk()
-
-
-@router.delete("/users/{user_id}/master-key", response_model=StatusOk)
-async def reset_master_key(
-    user_id: UUID,
-    current_user: User = Depends(get_current_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    """Reset master key for a user: deletes verifier, challenges, crypto identity, prekeys,
-    and clears entry encryption fields (admin only)."""
-    # Find user
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
-        )
-
-    # Cannot reset your own master key
-    if user.id == current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot reset your own master key",
-        )
-
-    # Cannot reset another admin's master key
-    admin_emails = [
-        e.strip().lower() for e in settings.ADMIN_EMAILS.split(",") if e.strip()
-    ]
-    if user.email and user.email.lower() in admin_emails:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cannot reset another admin's master key",
-        )
-
-    # Audit log
-    log_admin_action(
+    # Notify all admins via Telegram
+    await _notify_admins_telegram(
+        db=db,
+        actor_email=current_user.email,
+        action="delete_public_entry",
         admin_id=str(current_user.id),
-        admin_email=current_user.email,
-        action="reset_master_key",
-        target_user_id=str(user_id),
-        target_email=user.email,
+        details=f'Deleted public entry "{entry.title}" (owner: {owner.display_name if owner else "unknown"})',
     )
 
-    # Delete master key verifier
-    result = await db.execute(
-        select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Delete master key challenges
-    result = await db.execute(
-        select(MasterKeyChallenge).where(MasterKeyChallenge.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Delete crypto identity
-    result = await db.execute(
-        select(CryptoIdentity).where(CryptoIdentity.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Delete prekeys
-    result = await db.execute(select(Prekey).where(Prekey.user_id == user_id))
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Clear entry encryption fields
-    result = await db.execute(select(Entry).where(Entry.user_id == user_id))
-    for entry in result.scalars().all():
-        entry.entry_key_ciphertext = None
-        entry.entry_key_alg = None
-        entry.entry_key_nonce = None
-        entry.entry_key_aad = None
-        entry.entry_key_version = None
-        entry.payload_manifest_ciphertext = None
-        entry.payload_manifest_alg = None
-        entry.payload_manifest_nonce = None
-        entry.payload_manifest_aad = None
-        entry.payload_manifest_version = None
-
+    await db.delete(entry)
     await db.commit()
     return StatusOk()
 
@@ -604,6 +701,7 @@ class SetTelegramWebhookResponse(BaseModel):
 async def set_telegram_webhook(
     request: SetTelegramWebhookRequest,
     current_user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
 ):
     """Set the Telegram bot webhook URL (admin only)."""
     if not settings.TELEGRAM_BOT_TOKEN:
@@ -627,6 +725,13 @@ async def set_telegram_webhook(
                 action="set_telegram_webhook",
                 extra={"url": request.url, "result": data.get("description", "")},
             )
+            await _notify_admins_telegram(
+                db=db,
+                actor_email=current_user.email,
+                action="set_telegram_webhook",
+                admin_id=str(current_user.id),
+                details=f"Set webhook URL to {request.url} (result: {data.get('description', '')})",
+            )
             return SetTelegramWebhookResponse(
                 ok=data.get("ok", False),
                 description=data.get("description", "Unknown response"),
@@ -638,6 +743,7 @@ async def set_telegram_webhook(
 @router.post("/telegram/delete-webhook", response_model=SetTelegramWebhookResponse)
 async def delete_telegram_webhook(
     current_user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
 ):
     """Delete the Telegram bot webhook (admin only)."""
     if not settings.TELEGRAM_BOT_TOKEN:
@@ -657,9 +763,235 @@ async def delete_telegram_webhook(
                 action="delete_telegram_webhook",
                 extra={"result": data.get("description", "")},
             )
+            await _notify_admins_telegram(
+                db=db,
+                actor_email=current_user.email,
+                action="delete_telegram_webhook",
+                admin_id=str(current_user.id),
+                details=f"Deleted webhook (result: {data.get('description', '')})",
+            )
             return SetTelegramWebhookResponse(
                 ok=data.get("ok", False),
                 description=data.get("description", "Unknown response"),
             )
     except Exception as e:
         return SetTelegramWebhookResponse(ok=False, description=str(e))
+
+
+# ── Orphaned S3 object cleanup ──────────────────────────────────────────
+
+
+class OrphanedS3Item(BaseModel):
+    object_id: UUID
+    user_id: UUID
+    kind: str
+    status: str
+    byte_size: int
+    created_at: str
+    reason: str  # "presigned_expired" | "orphaned_no_entry"
+
+
+class CleanupS3Response(BaseModel):
+    total_candidates: int
+    deleted_count: int
+    failed_count: int
+    orphaned: list[OrphanedS3Item]
+    errors: list[str]
+
+
+@router.get("/s3-orphans", response_model=CleanupS3Response)
+async def list_s3_orphans(
+    current_user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """List orphaned S3 objects (admin only, dry-run).
+
+    Returns objects that are candidates for cleanup without deleting anything.
+    Orphans are:
+      1. ObjectMeta with status='presigned' and created > 24h ago (stale presigned uploads)
+      2. ObjectMeta that are not referenced by any Entry's text_object_id or image_object_ids
+         and are older than 24h (uploaded but never linked to an entry)
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    orphans: list[OrphanedS3Item] = []
+
+    # 1. Stale presigned objects (status='presigned', created > 24h ago)
+    result = await db.execute(
+        select(ObjectMeta).where(
+            ObjectMeta.status == "presigned",
+            ObjectMeta.created_at < cutoff,
+        )
+    )
+    for obj in result.scalars().all():
+        orphans.append(
+            OrphanedS3Item(
+                object_id=obj.object_id,
+                user_id=obj.user_id,
+                kind=obj.kind,
+                status=obj.status,
+                byte_size=obj.byte_size,
+                created_at=obj.created_at.isoformat(),
+                reason="presigned_expired",
+            )
+        )
+
+    # 2. ObjectMeta not referenced by any entry (both text_object_id and image_object_ids)
+    # Fetch all ObjectMeta that are committed (or presigned but recently created — those
+    # will be found by the above query after 24h) and check if any entry references them.
+    result = await db.execute(
+        select(ObjectMeta).where(
+            ObjectMeta.status == "committed",
+        )
+    )
+    all_committed = result.scalars().all()
+
+    if all_committed:
+        # Collect all referenced object IDs from entries
+        entry_result = await db.execute(select(Entry))
+        entries = entry_result.scalars().all()
+
+        referenced_ids: set[uuid_lib.UUID] = set()
+        for entry in entries:
+            if entry.text_object_id:
+                referenced_ids.add(entry.text_object_id)
+            if entry.image_object_ids:
+                for oid in entry.image_object_ids:
+                    try:
+                        referenced_ids.add(UUID(str(oid)))
+                    except (ValueError, TypeError):
+                        pass
+
+        for obj in all_committed:
+            if obj.object_id not in referenced_ids:
+                orphans.append(
+                    OrphanedS3Item(
+                        object_id=obj.object_id,
+                        user_id=obj.user_id,
+                        kind=obj.kind,
+                        status=obj.status,
+                        byte_size=obj.byte_size,
+                        created_at=obj.created_at.isoformat(),
+                        reason="orphaned_no_entry",
+                    )
+                )
+
+    return CleanupS3Response(
+        total_candidates=len(orphans),
+        deleted_count=0,
+        failed_count=0,
+        orphaned=orphans,
+        errors=[],
+    )
+
+
+@router.post("/s3-orphans/cleanup", response_model=CleanupS3Response)
+async def cleanup_s3_orphans(
+    current_user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete orphaned S3 objects and their ObjectMeta records (admin only).
+
+    This performs the actual deletion — use GET /s3-orphans first for a dry-run.
+    """
+    # First, get the orphan candidates using the same logic as list_s3_orphans
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    orphans_to_delete: list[ObjectMeta] = []
+    errors: list[str] = []
+
+    # 1. Stale presigned objects
+    result = await db.execute(
+        select(ObjectMeta).where(
+            ObjectMeta.status == "presigned",
+            ObjectMeta.created_at < cutoff,
+        )
+    )
+    orphans_to_delete.extend(result.scalars().all())
+
+    # 2. Committed objects not referenced by any entry
+    result = await db.execute(
+        select(ObjectMeta).where(ObjectMeta.status == "committed")
+    )
+    all_committed = result.scalars().all()
+
+    if all_committed:
+        entry_result = await db.execute(select(Entry))
+        entries = entry_result.scalars().all()
+
+        referenced_ids: set[uuid_lib.UUID] = set()
+        for entry in entries:
+            if entry.text_object_id:
+                referenced_ids.add(entry.text_object_id)
+            if entry.image_object_ids:
+                for oid in entry.image_object_ids:
+                    try:
+                        referenced_ids.add(UUID(str(oid)))
+                    except (ValueError, TypeError):
+                        pass
+
+        for obj in all_committed:
+            if obj.object_id not in referenced_ids:
+                orphans_to_delete.append(obj)
+
+    # 3. Actually delete
+    s3_client = get_s3_client()
+    deleted_count = 0
+    failed_count = 0
+    deleted_items: list[OrphanedS3Item] = []
+
+    for obj in orphans_to_delete:
+        reason = (
+            "presigned_expired" if obj.status == "presigned" else "orphaned_no_entry"
+        )
+        object_key = f"{obj.user_id}/{obj.object_id}"
+        try:
+            s3_client.delete_object(Bucket=settings.S3_BUCKET_NAME, Key=object_key)
+        except Exception as e:
+            logger.warning("Failed to delete S3 object %s: %s", object_key, e)
+            errors.append(f"Failed to delete S3 key {object_key}: {e}")
+            failed_count += 1
+            continue
+
+        await db.delete(obj)
+        deleted_count += 1
+        deleted_items.append(
+            OrphanedS3Item(
+                object_id=obj.object_id,
+                user_id=obj.user_id,
+                kind=obj.kind,
+                status=obj.status,
+                byte_size=obj.byte_size,
+                created_at=obj.created_at.isoformat(),
+                reason=reason,
+            )
+        )
+
+    await db.commit()
+
+    # Audit log
+    log_admin_action(
+        admin_id=str(current_user.id),
+        admin_email=current_user.email,
+        action="cleanup_s3_orphans",
+        extra={
+            "total_candidates": len(orphans_to_delete),
+            "deleted_count": deleted_count,
+            "failed_count": failed_count,
+        },
+    )
+
+    # Notify all admins via Telegram
+    await _notify_admins_telegram(
+        db=db,
+        actor_email=current_user.email,
+        action="cleanup_s3_orphans",
+        admin_id=str(current_user.id),
+        details=f"Deleted {deleted_count} orphaned S3 objects ({failed_count} failed, {len(orphans_to_delete)} total)",
+    )
+
+    return CleanupS3Response(
+        total_candidates=len(orphans_to_delete),
+        deleted_count=deleted_count,
+        failed_count=failed_count,
+        orphaned=deleted_items,
+        errors=errors,
+    )

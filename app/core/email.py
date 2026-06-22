@@ -6,6 +6,7 @@ Uses aiosmtplib for non-blocking SMTP.
 import logging
 from email.mime.text import MIMEText
 from datetime import datetime, timezone
+from uuid import UUID
 
 import httpx
 from aiosmtplib import SMTP
@@ -180,4 +181,158 @@ async def _send_telegram_notification(
     except Exception as e:
         logger.warning(
             "Failed to send Telegram login notification to %s: %s", chat_id, e
+        )
+
+
+# ── Admin action notifications ───────────────────────────────────────────
+
+
+def _build_admin_action_email(
+    email_to: str,
+    display_name: str,
+    action: str,
+    action_details: str,
+) -> MIMEText:
+    """Build an admin action notification email."""
+    subject_map = {
+        "delete_user": "Your Tripper Diary account has been deleted",
+        "reset_master_key": "Your Tripper Diary master key has been reset",
+        "delete_public_entry": "Your Tripper Diary public entry has been deleted",
+    }
+    subject = subject_map.get(
+        action, f"Admin action on your Tripper Diary account: {action}"
+    )
+
+    body = f"""Hi {display_name},
+
+An administrator has performed the following action on your Tripper Diary account:
+
+  • Action: {action}
+  • Details: {action_details}
+
+If you believe this was done in error, please contact support immediately.
+
+—
+Tripper Diary Security Team
+"""
+
+    msg = MIMEText(body, "plain", "utf-8")
+    msg["Subject"] = subject
+    msg["From"] = settings.SMTP_FROM_ADDRESS
+    msg["To"] = email_to
+    return msg
+
+
+async def send_admin_action_notification(
+    email_to: str | None,
+    display_name: str,
+    action: str,
+    action_details: str,
+    telegram_chat_id: str | None = None,
+) -> None:
+    """Send an admin action notification via email and/or Telegram.
+
+    This is a fire-and-forget operation. Failures are logged but do not
+    propagate — they should never block or fail the admin operation.
+    """
+    tasks = []
+
+    # Email (if SMTP is configured and user has an email)
+    if email_to and settings.SMTP_HOST and settings.SMTP_FROM_ADDRESS:
+        tasks.append(
+            _send_admin_action_email(
+                email_to=email_to,
+                display_name=display_name,
+                action=action,
+                action_details=action_details,
+            )
+        )
+
+    # Telegram (if the user has linked a chat)
+    if telegram_chat_id and settings.TELEGRAM_BOT_TOKEN:
+        tasks.append(
+            _send_admin_action_telegram(
+                chat_id=telegram_chat_id,
+                display_name=display_name,
+                action=action,
+                action_details=action_details,
+            )
+        )
+
+    # Run all configured channels concurrently
+    if tasks:
+        import asyncio
+
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _send_admin_action_email(
+    email_to: str,
+    display_name: str,
+    action: str,
+    action_details: str,
+) -> None:
+    """Send an admin action notification email via SMTP."""
+    try:
+        msg = _build_admin_action_email(
+            email_to=email_to,
+            display_name=display_name,
+            action=action,
+            action_details=action_details,
+        )
+
+        smtp = SMTP(
+            hostname=settings.SMTP_HOST,
+            port=settings.SMTP_PORT,
+            use_tls=settings.SMTP_USE_TLS,
+        )
+
+        async with smtp:
+            if settings.SMTP_USERNAME and settings.SMTP_PASSWORD:
+                await smtp.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
+            await smtp.send_message(msg)
+
+        logger.info("Admin action notification email sent to %s", email_to)
+    except Exception:
+        logger.warning(
+            "Failed to send admin action notification email to %s",
+            email_to,
+            exc_info=True,
+        )
+
+
+async def _send_admin_action_telegram(
+    chat_id: str,
+    display_name: str,
+    action: str,
+    action_details: str,
+) -> None:
+    """Send an admin action notification message via Telegram Bot API."""
+    action_labels = {
+        "delete_user": "Account Deleted",
+        "reset_master_key": "Master Key Reset",
+        "delete_public_entry": "Public Entry Deleted",
+    }
+    action_label = action_labels.get(action, action.replace("_", " ").title())
+
+    text = (
+        f"⚠️ *Admin Action on your Tripper Diary account*\n\n"
+        f"Hi {display_name},\n\n"
+        f"• Action: {action_label}\n"
+        f"• Details: {action_details}\n\n"
+        f"If you believe this was done in error, please contact support immediately."
+    )
+
+    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
+    try:
+        async with httpx.AsyncClient() as client:
+            await client.post(
+                url,
+                json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"},
+                timeout=10,
+            )
+        logger.info("Admin action notification sent to Telegram chat %s", chat_id)
+    except Exception as e:
+        logger.warning(
+            "Failed to send admin action Telegram notification to %s: %s", chat_id, e
         )
