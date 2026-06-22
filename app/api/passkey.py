@@ -25,6 +25,8 @@ from webauthn.helpers.structs import (
     AuthenticatorSelectionCriteria,
     UserVerificationRequirement,
     AuthenticationCredential,
+    AuthenticatorAttestationResponse,
+    AuthenticatorAssertionResponse,
 )
 from webauthn.helpers.exceptions import (
     InvalidRegistrationResponse,
@@ -184,18 +186,17 @@ async def passkey_register_complete(
     try:
         credential = RegistrationCredential(
             id=request.credential["id"],
-            raw_id=request.credential["rawId"],
-            response={
-                "clientDataJSON": request.credential["response"]["clientDataJSON"],
-                "attestationObject": request.credential["response"][
-                    "attestationObject"
-                ],
-            },
-            type=request.credential.get("type", "public-key"),
-            client_extension_results=request.credential.get(
-                "clientExtensionResults", {}
+            raw_id=base64.b64decode(request.credential["rawId"]),
+            response=AuthenticatorAttestationResponse(
+                client_data_json=base64.b64decode(
+                    request.credential["response"]["clientDataJSON"]
+                ),
+                attestation_object=base64.b64decode(
+                    request.credential["response"]["attestationObject"]
+                ),
+                transports=request.credential.get("transports", []),
             ),
-            transports=request.credential.get("transports", []),
+            type=request.credential.get("type", "public-key"),
         )
 
         verification = verify_registration_response(
@@ -351,14 +352,16 @@ async def passkey_login_complete(
     try:
         authentication_credential = AuthenticationCredential(
             id=request.credential["id"],
-            raw_id=request.credential["rawId"],
-            response={
-                "clientDataJSON": request.credential["response"]["clientDataJSON"],
-                "authenticatorData": request.credential["response"][
-                    "authenticatorData"
-                ],
-                "signature": request.credential["response"]["signature"],
-            },
+            raw_id=base64.b64decode(request.credential["rawId"]),
+            response=AuthenticatorAssertionResponse(
+                client_data_json=base64.b64decode(
+                    request.credential["response"]["clientDataJSON"]
+                ),
+                authenticator_data=base64.b64decode(
+                    request.credential["response"]["authenticatorData"]
+                ),
+                signature=base64.b64decode(request.credential["response"]["signature"]),
+            ),
             type=request.credential.get("type", "public-key"),
         )
 
