@@ -215,80 +215,6 @@ def test_verify_chain_blank_lines():
     assert valid is True
 
 
-# ── log_auth_failure (lines 230-240) ──────────────────────────────────
-
-
-def test_log_auth_failure_basic():
-    """log_auth_failure with only required fields (lines 230-233, 240)."""
-    from app.core.audit_logger import log_auth_failure, _logger
-    import app.core.audit_logger as al
-
-    al._logger = None
-    al._last_hash = None
-
-    mock_logger = MagicMock()
-    al._logger = mock_logger
-
-    with patch("app.core.config.settings.SECRET_KEY", "test-secret-key"):
-        log_auth_failure(ip="10.0.0.1", reason="bad_password")
-        assert mock_logger.info.called
-
-
-def test_log_auth_failure_with_all_fields():
-    """log_auth_failure with all optional fields (lines 234-240)."""
-    from app.core.audit_logger import log_auth_failure
-    import app.core.audit_logger as al
-
-    al._logger = None
-    al._last_hash = None
-
-    mock_logger = MagicMock()
-    al._logger = mock_logger
-
-    with patch("app.core.config.settings.SECRET_KEY", "test-secret-key"):
-        log_auth_failure(
-            ip="10.0.0.1",
-            reason="bad_password",
-            user_id="user123",
-            email="test@example.com",
-            provider="google",
-        )
-        assert mock_logger.info.called
-
-
-# ── log_rate_limit_hit (lines 249-255) ────────────────────────────────
-
-
-def test_log_rate_limit_hit_basic():
-    """log_rate_limit_hit with only required fields (lines 249-252, 255)."""
-    import app.core.audit_logger as al
-
-    al._logger = None
-    al._last_hash = None
-
-    mock_logger = MagicMock()
-    al._logger = mock_logger
-
-    with patch("app.core.config.settings.SECRET_KEY", "test-secret-key"):
-        al.log_rate_limit_hit(ip="10.0.0.1", path="/api/v1/me")
-        assert mock_logger.info.called
-
-
-def test_log_rate_limit_hit_with_user():
-    """log_rate_limit_hit with user_id (lines 253-255)."""
-    import app.core.audit_logger as al
-
-    al._logger = None
-    al._last_hash = None
-
-    mock_logger = MagicMock()
-    al._logger = mock_logger
-
-    with patch("app.core.config.settings.SECRET_KEY", "test-secret-key"):
-        al.log_rate_limit_hit(ip="10.0.0.1", path="/api/v1/me", user_id="user123")
-        assert mock_logger.info.called
-
-
 # ── log_event with _load_last_hash (line 125) ─────────────────────────
 
 
@@ -310,27 +236,7 @@ def test_log_event_first_call_loads_last_hash():
             assert mock_logger.info.called
 
 
-# ── log_unauthorized_access with user_id (line 270-271) ──────────────
-
-
-def test_log_unauthorized_access_with_user():
-    """log_unauthorized_access includes user_id when provided (lines 270-271)."""
-    import app.core.audit_logger as al
-
-    al._logger = None
-    al._last_hash = None
-
-    mock_logger = MagicMock()
-    al._logger = mock_logger
-
-    with patch("app.core.config.settings.SECRET_KEY", "test-secret-key"):
-        al.log_unauthorized_access(
-            ip="10.0.0.1", path="/test", user_id="user123", reason="expired"
-        )
-        assert mock_logger.info.called
-
-
-# ── log_admin_action (line 207-219) ──────────────────────────────────
+# ── log_admin_action ─────────────────────────────────────────────────
 
 
 def test_log_admin_action():

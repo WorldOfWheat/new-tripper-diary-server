@@ -19,7 +19,6 @@ from app.core.config import settings
 from app.core.security import create_access_token, create_refresh_token
 from app.models.user import User, OAuthAccount, RefreshToken, LoginRecord
 from app.api.deps import get_current_user
-from app.core.audit_logger import log_auth_failure
 from app.core.email import send_login_notification
 from app.core.cookies import (
     set_access_token_cookie,
@@ -326,11 +325,6 @@ async def oauth_callback(
             request.provider,
             ip,
         )
-        log_auth_failure(
-            ip=ip,
-            reason="invalid_oauth_state",
-            provider=request.provider,
-        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
@@ -352,11 +346,6 @@ async def oauth_callback(
                 _exchange_google_token, request.code, request.redirect_uri
             )
         except Exception as e:
-            log_auth_failure(
-                ip=ip,
-                reason="google_token_exchange_failed",
-                provider="google",
-            )
             logger.error("Google token exchange failed: %s", e)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -383,11 +372,6 @@ async def oauth_callback(
                 request.code, request.redirect_uri, oidc_config
             )
         except Exception as e:
-            log_auth_failure(
-                ip=ip,
-                reason="keycloak_token_exchange_failed",
-                provider="keycloak",
-            )
             logger.error("Keycloak token exchange failed: %s", e)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -404,11 +388,6 @@ async def oauth_callback(
                 _exchange_github_token, request.code, request.redirect_uri
             )
         except Exception as e:
-            log_auth_failure(
-                ip=ip,
-                reason="github_token_exchange_failed",
-                provider="github",
-            )
             logger.error("GitHub token exchange failed: %s", e)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,

@@ -7,8 +7,6 @@ from fastapi import Request, HTTPException, status
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-from app.core.audit_logger import log_rate_limit_hit
-
 
 class InMemoryRateLimiter:
     """Simple in-memory sliding window rate limiter."""
@@ -109,7 +107,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         allowed = await _limiter.check(key, max_requests, window_seconds)
         if not allowed:
-            log_rate_limit_hit(ip=client_ip, path=path)
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail={

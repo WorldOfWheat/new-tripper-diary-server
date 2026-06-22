@@ -296,7 +296,7 @@ async def get_login_history(
         select(LoginRecord)
         .where(LoginRecord.user_id == current_user.id)
         .order_by(LoginRecord.created_at.desc())
-        .limit(50)
+        .limit(5)
     )
     records = list(result.scalars().all())
     return schemas.LoginHistoryResponse(records=records)
