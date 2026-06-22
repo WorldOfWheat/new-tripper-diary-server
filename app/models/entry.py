@@ -5,6 +5,15 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base
 
+# Register SQLite JSONB compiler so the app works with SQLite (e.g. for testing)
+from sqlalchemy.ext.compiler import compiles
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(element, compiler, **kw):
+    """Render JSONB columns as JSON when using SQLite."""
+    return compiler.visit_JSON(element, **kw)
+
 
 class ObjectMeta(Base):
     __tablename__ = "object_meta"
