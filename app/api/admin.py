@@ -357,16 +357,107 @@ async def delete_public_entry(
             detail="Public entry not found",
         )
 
+    # Look up entry owner for audit
+    owner_result = await db.execute(select(User).where(User.id == entry.user_id))
+    owner = owner_result.scalar_one_or_none()
+
     # Audit log
     log_admin_action(
         admin_id=str(current_user.id),
         admin_email=current_user.email,
         action="delete_public_entry",
-        target_user_id=None,
-        extra={"entry_id": str(entry_id)},
+        target_user_id=str(entry.user_id),
+        target_email=owner.email if owner else None,
+        extra={"entry_id": str(entry_id), "entry_title": entry.title},
     )
 
     await db.delete(entry)
+    await db.commit()
+    return StatusOk()
+
+
+@router.delete("/users/{user_id}/master-key", response_model=StatusOk)
+async def reset_master_key(
+    user_id: UUID,
+    current_user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reset master key for a user: deletes verifier, challenges, crypto identity, prekeys,
+    and clears entry encryption fields (admin only)."""
+    # Find user
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+
+    # Cannot reset your own master key
+    if user.id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot reset your own master key",
+        )
+
+    # Cannot reset another admin's master key
+    admin_emails = [
+        e.strip().lower() for e in settings.ADMIN_EMAILS.split(",") if e.strip()
+    ]
+    if user.email and user.email.lower() in admin_emails:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot reset another admin's master key",
+        )
+
+    # Audit log
+    log_admin_action(
+        admin_id=str(current_user.id),
+        admin_email=current_user.email,
+        action="reset_master_key",
+        target_user_id=str(user_id),
+        target_email=user.email,
+    )
+
+    # Delete master key verifier
+    result = await db.execute(
+        select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == user_id)
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Delete master key challenges
+    result = await db.execute(
+        select(MasterKeyChallenge).where(MasterKeyChallenge.user_id == user_id)
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Delete crypto identity
+    result = await db.execute(
+        select(CryptoIdentity).where(CryptoIdentity.user_id == user_id)
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Delete prekeys
+    result = await db.execute(select(Prekey).where(Prekey.user_id == user_id))
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Clear entry encryption fields
+    result = await db.execute(select(Entry).where(Entry.user_id == user_id))
+    for entry in result.scalars().all():
+        entry.entry_key_ciphertext = None
+        entry.entry_key_alg = None
+        entry.entry_key_nonce = None
+        entry.entry_key_aad = None
+        entry.entry_key_version = None
+        entry.payload_manifest_ciphertext = None
+        entry.payload_manifest_alg = None
+        entry.payload_manifest_nonce = None
+        entry.payload_manifest_aad = None
+        entry.payload_manifest_version = None
+
     await db.commit()
     return StatusOk()
 
@@ -388,8 +479,12 @@ class AuditLogResponse(BaseModel):
 async def get_audit_log(
     current_user: User = Depends(get_current_admin),
     limit: int = AUDIT_LOG_PAGE_SIZE,
+    offset: int = 0,
 ):
     """Read audit log entries (admin only). Read-only — no modification possible.
+
+    Supports offset-based pagination. Returns entries newest-first.
+    offset=0 returns the most recent `limit` lines, offset=50 skips 50 newest lines, etc.
 
     Each entry includes hash-chain verification (blockchain-style).
     If the chain is broken or any HMAC is invalid, chain_valid will be False
@@ -408,14 +503,19 @@ async def get_audit_log(
         limit = AUDIT_LOG_PAGE_SIZE
     if limit > 500:
         limit = 500
+    if offset < 0:
+        offset = 0
 
     try:
         with open(log_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
             total_lines = len(lines)
-            # Return the most recent `limit` lines
-            start = max(0, total_lines - limit)
-            for line in lines[start:]:
+            # Return lines newest-first: skip `offset` from the end, take `limit`
+            end = total_lines - offset
+            start = max(0, end - limit)
+            batch = lines[start:end]
+            # Reverse so newest entries come first
+            for line in reversed(batch):
                 stripped = line.rstrip("\n").rstrip("\r")
                 if stripped:
                     entries.append(AuditLogEntry(line=stripped))

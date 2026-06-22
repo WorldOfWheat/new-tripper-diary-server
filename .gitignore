@@ -12,5 +12,6 @@ wheels/
 .env
 !.env.example
 *.db
+test.db*
 .coverage
 .coverage
