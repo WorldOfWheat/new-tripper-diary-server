@@ -101,6 +101,49 @@ async def passkey_status():
     return schemas.PasskeyProvidersResponse(passkey_enabled=True)
 
 
+# ─── List & delete credentials ────────────────────────────────────────
+
+
+@router.get("/credentials", response_model=schemas.PasskeyCredentialListResponse)
+async def passkey_list_credentials(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List the current user's registered passkeys."""
+    credentials = await _get_credentials_for_user(db, current_user.id)
+    items = [
+        schemas.PasskeyCredentialItem(
+            credential_id=cred.credential_id,
+            display_name=cred.display_name,
+            created_at=cred.created_at,
+        )
+        for cred in credentials
+    ]
+    return schemas.PasskeyCredentialListResponse(credentials=items)
+
+
+@router.delete(
+    "/credentials/{credential_id}", response_model=schemas.PasskeyDeleteResponse
+)
+async def passkey_delete_credential(
+    credential_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unlink/delete a passkey credential for the current user."""
+    cred = await _get_credential_by_credential_id(db, credential_id)
+    if not cred or cred.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Passkey credential not found.",
+        )
+
+    await db.delete(cred)
+    await db.commit()
+
+    return schemas.PasskeyDeleteResponse(status="ok")
+
+
 # ─── Registration (requires authenticated user) ─────────────────────────
 
 

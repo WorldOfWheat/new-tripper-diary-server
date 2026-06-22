@@ -1,3 +1,4 @@
+from datetime import datetime
 from pydantic import BaseModel
 from typing import Literal
 from .core import UserSummary
@@ -76,6 +77,20 @@ class PasskeyLoginCompleteResponse(BaseModel):
     expires_in: int
     user: UserSummary
     onboarding_required: bool
+
+
+class PasskeyCredentialItem(BaseModel):
+    credential_id: str
+    display_name: str
+    created_at: datetime
+
+
+class PasskeyCredentialListResponse(BaseModel):
+    credentials: list[PasskeyCredentialItem]
+
+
+class PasskeyDeleteResponse(BaseModel):
+    status: str = "ok"
 
 
 class PasskeyProvidersResponse(BaseModel):
