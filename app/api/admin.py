@@ -298,6 +298,44 @@ async def delete_user(
     return StatusOk()
 
 
+class AdminEntryItem(BaseModel):
+    entry_id: UUID
+    title: str
+    visibility: str
+    starred: bool
+    occurred_on: str
+    created_at: str
+
+
+class ListUserEntriesResponse(BaseModel):
+    entries: list[AdminEntryItem]
+
+
+@router.get("/users/{user_id}/entries", response_model=ListUserEntriesResponse)
+async def list_user_entries(
+    user_id: UUID,
+    current_user: User = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all entries for a specific user (admin only)."""
+    result = await db.execute(
+        select(Entry).where(Entry.user_id == user_id).order_by(Entry.created_at.desc())
+    )
+    entries = result.scalars().all()
+    items = [
+        AdminEntryItem(
+            entry_id=e.entry_id,
+            title=e.title,
+            visibility=e.visibility,
+            starred=e.starred,
+            occurred_on=e.occurred_on.isoformat(),
+            created_at=e.created_at.isoformat(),
+        )
+        for e in entries
+    ]
+    return ListUserEntriesResponse(entries=items)
+
+
 @router.delete("/entries/{entry_id}", response_model=StatusOk)
 async def delete_public_entry(
     entry_id: UUID,
