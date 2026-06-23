@@ -782,13 +782,14 @@ async def delete_telegram_webhook(
 
 
 class OrphanedS3Item(BaseModel):
-    object_id: UUID
-    user_id: UUID
-    kind: str
-    status: str
-    byte_size: int
-    created_at: str
-    reason: str  # "presigned_expired" | "orphaned_no_entry"
+    object_id: UUID | None = None
+    user_id: UUID | None = None
+    kind: str = "unknown"
+    status: str = "ghost"
+    byte_size: int = 0
+    created_at: str = ""
+    reason: str  # "presigned_expired" | "orphaned_no_entry" | "ghost_in_s3"
+    s3_key: str | None = None
 
 
 class CleanupS3Response(BaseModel):
@@ -814,6 +815,7 @@ async def list_s3_orphans(
     """
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     orphans: list[OrphanedS3Item] = []
+    errors: list[str] = []
 
     # 1. Stale presigned objects (status='presigned', created > 24h ago)
     result = await db.execute(
@@ -875,12 +877,48 @@ async def list_s3_orphans(
                     )
                 )
 
+    # 3. Ghost objects in S3 with no ObjectMeta record in DB
+    try:
+        s3_client = get_s3_client()
+        paginator = s3_client.get_paginator("list_objects_v2")
+        all_db_object_ids = set()
+        db_result = await db.execute(select(ObjectMeta.object_id))
+        for row in db_result.all():
+            all_db_object_ids.add(str(row[0]))
+
+        for s3_page in paginator.paginate(Bucket=settings.S3_BUCKET_NAME):
+            contents = s3_page.get("Contents", [])
+            for s3_obj in contents:
+                key: str = s3_obj["Key"]
+                # Keys are formatted as "{user_id}/{object_id}"
+                parts = key.split("/", 1)
+                if len(parts) == 2:
+                    object_id_str = parts[1]
+                    if object_id_str not in all_db_object_ids:
+                        orphans.append(
+                            OrphanedS3Item(
+                                object_id=None,
+                                user_id=None,
+                                kind="unknown",
+                                status="ghost",
+                                byte_size=s3_obj.get("Size", 0),
+                                created_at=s3_obj.get("LastModified", "").isoformat()
+                                if hasattr(s3_obj.get("LastModified", ""), "isoformat")
+                                else str(s3_obj.get("LastModified", "")),
+                                reason="ghost_in_s3",
+                                s3_key=key,
+                            )
+                        )
+    except Exception as e:
+        logger.warning("Failed to list S3 objects for ghost detection: %s", e)
+        errors.append(f"S3 ghost detection failed: {e}")
+
     return CleanupS3Response(
         total_candidates=len(orphans),
         deleted_count=0,
         failed_count=0,
         orphaned=orphans,
-        errors=[],
+        errors=errors,
     )
 
 

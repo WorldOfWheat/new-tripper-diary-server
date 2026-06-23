@@ -781,6 +781,254 @@ async def test_audit_log_error_handling(client: AsyncClient, admin_cookies):
                 assert res.json()["entries"] == []
 
 
+# ── S3 Orphan Detection ─────────────────────────────────────────────
+
+
+def _make_s3_paginator(s3_keys: list[str]):
+    """Create a mock S3 paginator that returns the given keys."""
+    pages = [
+        {
+            "Contents": [
+                {"Key": k, "Size": 100, "LastModified": datetime.now(timezone.utc)}
+                for k in s3_keys
+            ]
+        }
+    ]
+    if not pages[0]["Contents"]:
+        pages = [{}]
+    paginator = MagicMock()
+    paginator.paginate.return_value = pages
+    return paginator
+
+
+def _make_s3_client(with_ghosts: bool = False):
+    """Create a mock S3 client. Optionally includes ghost objects (keys not in DB)."""
+    mock_s3 = MagicMock()
+    if with_ghosts:
+        paginator = _make_s3_paginator(
+            [
+                f"{uuid.uuid4()}/{uuid.uuid4()}",  # non-existent user/object → ghost
+                f"{uuid.uuid4()}/{uuid.uuid4()}",  # non-existent user/object → ghost
+            ]
+        )
+    else:
+        paginator = _make_s3_paginator([])
+    mock_s3.get_paginator.return_value = paginator
+    mock_s3.delete_object = MagicMock()
+    return mock_s3
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_empty(client: AsyncClient, admin_cookies):
+    """GET /admin/s3-orphans returns empty when no orphans exist."""
+    mock_s3 = _make_s3_client(with_ghosts=False)
+    with patch("app.core.config.settings.ADMIN_EMAILS", "admin@example.com"):
+        with patch("app.api.admin.get_s3_client", return_value=mock_s3):
+            res = await client.get("/api/v1/admin/s3-orphans", cookies=admin_cookies)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_candidates"] == 0
+    assert data["orphaned"] == []
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_with_ghosts(client: AsyncClient, admin_cookies):
+    """GET /admin/s3-orphans detects ghost S3 objects with no DB record."""
+    mock_s3 = _make_s3_client(with_ghosts=True)
+    with patch("app.core.config.settings.ADMIN_EMAILS", "admin@example.com"):
+        with patch("app.api.admin.get_s3_client", return_value=mock_s3):
+            res = await client.get("/api/v1/admin/s3-orphans", cookies=admin_cookies)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_candidates"] >= 2
+    ghost_items = [o for o in data["orphaned"] if o["reason"] == "ghost_in_s3"]
+    assert len(ghost_items) >= 2
+    for item in ghost_items:
+        assert item["status"] == "ghost"
+        assert item["s3_key"] is not None
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_presigned_expired(
+    client: AsyncClient, admin_cookies, db_session, admin_user
+):
+    """GET /admin/s3-orphans detects stale presigned objects."""
+    old_time = datetime.now(timezone.utc) - timedelta(hours=48)
+    obj = ObjectMeta(
+        object_id=uuid.uuid4(),
+        user_id=admin_user.id,
+        kind="text_json",
+        content_type="text/plain",
+        byte_size=100,
+        checksum_sha256_b64="checksum",
+        status="presigned",
+        created_at=old_time,
+    )
+    db_session.add(obj)
+    await db_session.commit()
+
+    mock_s3 = _make_s3_client(with_ghosts=False)
+    with patch("app.core.config.settings.ADMIN_EMAILS", "admin@example.com"):
+        with patch("app.api.admin.get_s3_client", return_value=mock_s3):
+            res = await client.get("/api/v1/admin/s3-orphans", cookies=admin_cookies)
+    assert res.status_code == 200
+    data = res.json()
+    presigned_items = [
+        o for o in data["orphaned"] if o["reason"] == "presigned_expired"
+    ]
+    assert len(presigned_items) >= 1
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_orphaned_no_entry(
+    client: AsyncClient, admin_cookies, db_session, admin_user
+):
+    """GET /admin/s3-orphans detects committed objects not referenced by any entry."""
+    obj = ObjectMeta(
+        object_id=uuid.uuid4(),
+        user_id=admin_user.id,
+        kind="text_json",
+        content_type="text/plain",
+        byte_size=100,
+        checksum_sha256_b64="checksum",
+        status="committed",
+    )
+    db_session.add(obj)
+    await db_session.commit()
+
+    mock_s3 = _make_s3_client(with_ghosts=False)
+    with patch("app.core.config.settings.ADMIN_EMAILS", "admin@example.com"):
+        with patch("app.api.admin.get_s3_client", return_value=mock_s3):
+            res = await client.get("/api/v1/admin/s3-orphans", cookies=admin_cookies)
+    assert res.status_code == 200
+    data = res.json()
+    orphaned_items = [o for o in data["orphaned"] if o["reason"] == "orphaned_no_entry"]
+    assert len(orphaned_items) >= 1
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_committed_referenced_not_orphaned(
+    client: AsyncClient, admin_cookies, db_session, admin_user
+):
+    """Committed objects referenced by an entry should NOT appear as orphans."""
+    obj_id = uuid.uuid4()
+    obj = ObjectMeta(
+        object_id=obj_id,
+        user_id=admin_user.id,
+        kind="text_json",
+        content_type="text/plain",
+        byte_size=100,
+        checksum_sha256_b64="checksum",
+        status="committed",
+    )
+    db_session.add(obj)
+    entry = Entry(
+        user_id=admin_user.id,
+        title="Test Entry",
+        occurred_on=date(2026, 6, 1),
+        text_object_id=obj_id,
+        image_object_ids=[],
+    )
+    db_session.add(entry)
+    await db_session.commit()
+
+    mock_s3 = _make_s3_client(with_ghosts=False)
+    with patch("app.core.config.settings.ADMIN_EMAILS", "admin@example.com"):
+        with patch("app.api.admin.get_s3_client", return_value=mock_s3):
+            res = await client.get("/api/v1/admin/s3-orphans", cookies=admin_cookies)
+    assert res.status_code == 200
+    data = res.json()
+    orphaned_ids = [o["object_id"] for o in data["orphaned"] if o.get("object_id")]
+    assert str(obj_id) not in orphaned_ids
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_cleanup_deletes(
+    client: AsyncClient, admin_cookies, db_session, admin_user
+):
+    """POST /admin/s3-orphans/cleanup deletes stale presigned objects."""
+    old_time = datetime.now(timezone.utc) - timedelta(hours=48)
+    obj = ObjectMeta(
+        object_id=uuid.uuid4(),
+        user_id=admin_user.id,
+        kind="text_json",
+        content_type="text/plain",
+        byte_size=100,
+        checksum_sha256_b64="checksum",
+        status="presigned",
+        created_at=old_time,
+    )
+    db_session.add(obj)
+    await db_session.commit()
+
+    mock_s3 = _make_s3_client(with_ghosts=False)
+    with patch("app.core.config.settings.ADMIN_EMAILS", "admin@example.com"):
+        with patch("app.api.admin.get_s3_client", return_value=mock_s3):
+            with patch("app.api.admin.settings.AUDIT_LOG_PATH", ""):
+                res = await client.post(
+                    "/api/v1/admin/s3-orphans/cleanup", cookies=admin_cookies
+                )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["deleted_count"] >= 1
+    assert data["failed_count"] == 0
+    assert mock_s3.delete_object.called
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_cleanup_s3_error(
+    client: AsyncClient, admin_cookies, db_session, admin_user
+):
+    """POST /admin/s3-orphans/cleanup handles S3 deletion errors gracefully."""
+    old_time = datetime.now(timezone.utc) - timedelta(hours=48)
+    obj = ObjectMeta(
+        object_id=uuid.uuid4(),
+        user_id=admin_user.id,
+        kind="text_json",
+        content_type="text/plain",
+        byte_size=100,
+        checksum_sha256_b64="checksum",
+        status="presigned",
+        created_at=old_time,
+    )
+    db_session.add(obj)
+    await db_session.commit()
+
+    mock_s3 = MagicMock()
+    mock_s3.get_paginator.return_value = _make_s3_paginator([])
+    mock_s3.delete_object.side_effect = Exception("S3 error")
+    with patch("app.core.config.settings.ADMIN_EMAILS", "admin@example.com"):
+        with patch("app.api.admin.get_s3_client", return_value=mock_s3):
+            with patch("app.api.admin.settings.AUDIT_LOG_PATH", ""):
+                res = await client.post(
+                    "/api/v1/admin/s3-orphans/cleanup", cookies=admin_cookies
+                )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["failed_count"] >= 1
+    assert len(data["errors"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_requires_admin(client: AsyncClient, normal_cookies):
+    """Both endpoints require admin access."""
+    res = await client.get("/api/v1/admin/s3-orphans", cookies=normal_cookies)
+    assert res.status_code == 403
+
+    res = await client.post("/api/v1/admin/s3-orphans/cleanup", cookies=normal_cookies)
+    assert res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_s3_orphans_requires_auth(client: AsyncClient):
+    """Both endpoints require authentication."""
+    res = await client.get("/api/v1/admin/s3-orphans")
+    assert res.status_code == 401
+
+    res = await client.post("/api/v1/admin/s3-orphans/cleanup")
+    assert res.status_code == 401
+
+
 # ── Misc ──────────────────────────────────────────────────────────────
 
 
