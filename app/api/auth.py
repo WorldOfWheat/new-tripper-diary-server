@@ -460,6 +460,7 @@ async def oauth_callback(
             auth_method=f"oauth:{request.provider}",
             timestamp=login_record.created_at,
             telegram_chat_id=user.telegram_chat_id,
+            locale=user.locale or "en",
         )
 
     set_access_token_cookie(response, access_token)

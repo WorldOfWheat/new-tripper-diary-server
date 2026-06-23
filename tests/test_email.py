@@ -319,9 +319,9 @@ def test_build_admin_action_email_delete_user():
     )
     payload = msg.get_payload(decode=True).decode("utf-8")
     assert msg["To"] == "user@example.com"
-    assert msg["Subject"] == "Your Tripper Diary account has been deleted"
+    assert msg["Subject"] == "Admin action on your Tripper Diary account"
     assert "Target User" in payload
-    assert "delete_user" in payload
+    assert "Account Deleted" in payload
     assert "deleted by an administrator" in payload
 
 
@@ -335,7 +335,7 @@ def test_build_admin_action_email_reset_master_key():
         action="reset_master_key",
         action_details="Your master key has been reset.",
     )
-    assert msg["Subject"] == "Your Tripper Diary master key has been reset"
+    assert msg["Subject"] == "Admin action on your Tripper Diary account"
 
 
 def test_build_admin_action_email_delete_public_entry():
@@ -348,7 +348,7 @@ def test_build_admin_action_email_delete_public_entry():
         action="delete_public_entry",
         action_details='Your public entry "My Trip" has been deleted.',
     )
-    assert msg["Subject"] == "Your Tripper Diary public entry has been deleted"
+    assert msg["Subject"] == "Admin action on your Tripper Diary account"
 
 
 def test_build_admin_action_email_unknown_action():
@@ -361,7 +361,7 @@ def test_build_admin_action_email_unknown_action():
         action="ban_user",
         action_details="Your account has been banned.",
     )
-    assert "Admin action on your Tripper Diary account" in msg["Subject"]
+    assert msg["Subject"] == "Admin action on your Tripper Diary account"
 
 
 @pytest.mark.asyncio

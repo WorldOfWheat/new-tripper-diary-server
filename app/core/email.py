@@ -12,6 +12,7 @@ import httpx
 from aiosmtplib import SMTP
 
 from app.core.config import settings
+from app.core.i18n import t, method_label, action_label, Locale
 
 logger = logging.getLogger(__name__)
 
@@ -22,37 +23,25 @@ def _build_login_notification(
     ip_address: str,
     auth_method: str,
     timestamp: datetime,
+    locale: Locale = "en",
 ) -> MIMEText:
     """Build a login notification email."""
-    ts_local = timestamp.astimezone()  # Convert to server local time for the email
+    ts_local = timestamp.astimezone()
     time_str = ts_local.strftime("%Y-%m-%d %H:%M:%S %Z")
 
-    method_labels = {
-        "oauth:google": "Google OAuth",
-        "oauth:github": "GitHub OAuth",
-        "passkey": "Passkey",
-    }
-    method_label = method_labels.get(auth_method, auth_method)
-
-    body = f"""Hi {display_name},
-
-A new login was detected on your Tripper Diary account.
-
-  • Time:    {time_str}
-  • Method:  {method_label}
-  • IP:      {ip_address}
-
-If this was you, no action is needed.
-
-If you did not perform this login, please change your OAuth account password
-and contact support immediately.
-
-—
-Tripper Diary Security Team
-"""
+    label = method_label(auth_method, locale)
+    subject = t("login_email_subject", locale, method=label)
+    body = t(
+        "login_email_body",
+        locale,
+        name=display_name,
+        time=time_str,
+        method=label,
+        ip=ip_address,
+    )
 
     msg = MIMEText(body, "plain", "utf-8")
-    msg["Subject"] = f"New login to your Tripper Diary account ({method_label})"
+    msg["Subject"] = subject
     msg["From"] = settings.SMTP_FROM_ADDRESS
     msg["To"] = email_to
     return msg
@@ -65,13 +54,13 @@ async def send_login_notification(
     auth_method: str,
     timestamp: datetime,
     telegram_chat_id: str | None = None,
+    locale: Locale = "en",
 ) -> None:
     """Send a login notification via email and/or Telegram.
 
     This is a fire-and-forget operation. Failures are logged but do not
     propagate — they should never block or fail the login flow.
     """
-    # ── Broadcast via configured channels ───────────────────────────────
     tasks = []
 
     # Email (if SMTP is configured)
@@ -83,6 +72,7 @@ async def send_login_notification(
                 ip_address=ip_address,
                 auth_method=auth_method,
                 timestamp=timestamp,
+                locale=locale,
             )
         )
 
@@ -95,6 +85,7 @@ async def send_login_notification(
                 ip_address=ip_address,
                 auth_method=auth_method,
                 timestamp=timestamp,
+                locale=locale,
             )
         )
 
@@ -111,6 +102,7 @@ async def _send_email_notification(
     ip_address: str,
     auth_method: str,
     timestamp: datetime,
+    locale: Locale = "en",
 ) -> None:
     """Send a login notification email via SMTP."""
     try:
@@ -120,6 +112,7 @@ async def _send_email_notification(
             ip_address=ip_address,
             auth_method=auth_method,
             timestamp=timestamp,
+            locale=locale,
         )
 
         smtp = SMTP(
@@ -148,25 +141,20 @@ async def _send_telegram_notification(
     ip_address: str,
     auth_method: str,
     timestamp: datetime,
+    locale: Locale = "en",
 ) -> None:
     """Send a login notification message via Telegram Bot API."""
     ts_local = timestamp.astimezone()
     time_str = ts_local.strftime("%Y-%m-%d %H:%M:%S %Z")
 
-    method_labels = {
-        "oauth:google": "Google OAuth",
-        "oauth:github": "GitHub OAuth",
-        "passkey": "Passkey",
-    }
-    method_label = method_labels.get(auth_method, auth_method)
-
-    text = (
-        f"🔐 *New login to Tripper Diary*\n\n"
-        f"Hi {display_name},\n\n"
-        f"• Time: {time_str}\n"
-        f"• Method: {method_label}\n"
-        f"• IP: {ip_address}\n\n"
-        f"If this wasn't you, please secure your account immediately."
+    label = method_label(auth_method, locale)
+    text = t(
+        "login_telegram",
+        locale,
+        name=display_name,
+        time=time_str,
+        method=label,
+        ip=ip_address,
     )
 
     url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -192,29 +180,17 @@ def _build_admin_action_email(
     display_name: str,
     action: str,
     action_details: str,
+    locale: Locale = "en",
 ) -> MIMEText:
     """Build an admin action notification email."""
-    subject_map = {
-        "delete_user": "Your Tripper Diary account has been deleted",
-        "reset_master_key": "Your Tripper Diary master key has been reset",
-        "delete_public_entry": "Your Tripper Diary public entry has been deleted",
-    }
-    subject = subject_map.get(
-        action, f"Admin action on your Tripper Diary account: {action}"
+    subject = t("admin_email_subject", locale)
+    body = t(
+        "admin_email_body",
+        locale,
+        name=display_name,
+        action=action_label(action, locale),
+        details=action_details,
     )
-
-    body = f"""Hi {display_name},
-
-An administrator has performed the following action on your Tripper Diary account:
-
-  • Action: {action}
-  • Details: {action_details}
-
-If you believe this was done in error, please contact support immediately.
-
-—
-Tripper Diary Security Team
-"""
 
     msg = MIMEText(body, "plain", "utf-8")
     msg["Subject"] = subject
@@ -229,6 +205,7 @@ async def send_admin_action_notification(
     action: str,
     action_details: str,
     telegram_chat_id: str | None = None,
+    locale: Locale = "en",
 ) -> None:
     """Send an admin action notification via email and/or Telegram.
 
@@ -245,6 +222,7 @@ async def send_admin_action_notification(
                 display_name=display_name,
                 action=action,
                 action_details=action_details,
+                locale=locale,
             )
         )
 
@@ -256,6 +234,7 @@ async def send_admin_action_notification(
                 display_name=display_name,
                 action=action,
                 action_details=action_details,
+                locale=locale,
             )
         )
 
@@ -271,6 +250,7 @@ async def _send_admin_action_email(
     display_name: str,
     action: str,
     action_details: str,
+    locale: Locale = "en",
 ) -> None:
     """Send an admin action notification email via SMTP."""
     try:
@@ -279,6 +259,7 @@ async def _send_admin_action_email(
             display_name=display_name,
             action=action,
             action_details=action_details,
+            locale=locale,
         )
 
         smtp = SMTP(
@@ -306,21 +287,15 @@ async def _send_admin_action_telegram(
     display_name: str,
     action: str,
     action_details: str,
+    locale: Locale = "en",
 ) -> None:
     """Send an admin action notification message via Telegram Bot API."""
-    action_labels = {
-        "delete_user": "Account Deleted",
-        "reset_master_key": "Master Key Reset",
-        "delete_public_entry": "Public Entry Deleted",
-    }
-    action_label = action_labels.get(action, action.replace("_", " ").title())
-
-    text = (
-        f"⚠️ *Admin Action on your Tripper Diary account*\n\n"
-        f"Hi {display_name},\n\n"
-        f"• Action: {action_label}\n"
-        f"• Details: {action_details}\n\n"
-        f"If you believe this was done in error, please contact support immediately."
+    text = t(
+        "admin_telegram",
+        locale,
+        name=display_name,
+        action=action_label(action, locale),
+        details=action_details,
     )
 
     url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
