@@ -69,6 +69,36 @@ Tripper Diary Security Team""",
     # ── Admin action notification (Telegram) ──
     "admin_telegram_zh-TW": "⚠️ *Tripper Diary 管理員操作通知*\n\nHi {name}，\n\n• 操作：{action}\n• 詳細資訊：{details}\n\n如果您認為這是誤操作，請立即聯絡支援團隊。",
     "admin_telegram_en": "⚠️ *Admin Action on your Tripper Diary account*\n\nHi {name},\n\n• Action: {action}\n• Details: {details}\n\nIf you believe this was done in error, please contact support immediately.",
+    # ── Failed login notification (email) ──
+    "login_failed_email_subject_zh-TW": "⚠️ Tripper Diary 登入失敗通知 ({method})",
+    "login_failed_email_subject_en": "⚠️ Failed login attempt on your Tripper Diary account ({method})",
+    "login_failed_email_body_zh-TW": """Hi {name}，
+
+有人嘗試登入您的 Tripper Diary 帳號但失敗了。
+
+  • 時間：{time}
+  • 方式：{method}
+  • IP：{ip}
+
+如果您沒有進行此操作，建議您立即更改 OAuth 密碼並啟用兩步驟驗證。
+
+—
+Tripper Diary 安全團隊""",
+    "login_failed_email_body_en": """Hi {name},
+
+Someone attempted to log in to your Tripper Diary account but failed.
+
+  • Time:    {time}
+  • Method:  {method}
+  • IP:      {ip}
+
+If this wasn't you, please change your OAuth account password and enable two-factor authentication.
+
+—
+Tripper Diary Security Team""",
+    # ── Failed login notification (Telegram) ──
+    "login_failed_telegram_zh-TW": "⚠️ *Tripper Diary 登入失敗通知*\n\nHi {name}，\n\n有人嘗試登入您的帳號但失敗了。\n\n• 時間：{time}\n• 方式：{method}\n• IP：{ip}\n\n如果您沒有進行此操作，請立即保護您的帳號。",
+    "login_failed_telegram_en": "⚠️ *Failed login attempt on Tripper Diary*\n\nHi {name},\n\nSomeone attempted to log in to your account but failed.\n\n• Time: {time}\n• Method: {method}\n• IP: {ip}\n\nIf this wasn't you, please secure your account immediately.",
     # ── Method labels ──
     "method_oauth:google_zh-TW": "Google 登入",
     "method_oauth:google_en": "Google OAuth",

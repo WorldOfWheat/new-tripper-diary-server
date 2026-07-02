@@ -40,7 +40,7 @@ from app.core.config import settings
 from app.core.security import create_access_token, create_refresh_token
 from app.models.user import User, PasskeyCredential, RefreshToken, LoginRecord
 from app.api.deps import get_current_user
-from app.api.auth import _get_client_ip, _create_token_pair
+from app.api.auth import _get_client_ip, _create_token_pair, _record_failed_login
 from app.core.email import send_login_notification
 
 router = APIRouter(prefix="/auth/passkey", tags=["Passkey"])
@@ -335,11 +335,13 @@ async def passkey_login_complete(
     """Complete passkey authentication. Returns JWT tokens."""
     rp_id = _get_rp_id()
     rp_origin = _get_rp_origin()
+    ip = _get_client_ip(raw_request)
 
     credential_id = request.credential["id"]
 
     passkey_cred = await _get_credential_by_credential_id(db, credential_id)
     if not passkey_cred:
+        await _record_failed_login(db, ip, "passkey")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey not found. Please register first.",
@@ -347,6 +349,7 @@ async def passkey_login_complete(
 
     user = await _get_user_by_id(db, passkey_cred.user_id)
     if not user:
+        await _record_failed_login(db, ip, "passkey")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found.",
@@ -375,6 +378,7 @@ async def passkey_login_complete(
             break
 
     if not challenge_bytes:
+        await _record_failed_login(db, ip, "passkey")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey authentication failed. No matching challenge found.",
@@ -387,6 +391,7 @@ async def passkey_login_complete(
         else None
     )
     if not stored_pub_key:
+        await _record_failed_login(db, ip, "passkey")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey credential has no public key.",
@@ -425,6 +430,7 @@ async def passkey_login_complete(
         import logging
 
         logging.getLogger(__name__).error("Passkey authentication failed: %s", e)
+        await _record_failed_login(db, ip, "passkey", user=user)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey authentication failed. Please try again.",
@@ -446,8 +452,7 @@ async def passkey_login_complete(
 
     from app.core.cookies import set_access_token_cookie, set_refresh_token_cookie
 
-    # Record login
-    ip = _get_client_ip(raw_request)
+    # Record successful login
     login_record = LoginRecord(
         user_id=user.id,
         ip_address=ip,

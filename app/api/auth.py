@@ -37,6 +37,44 @@ _oauth_states: dict[str, float] = {}
 _OAUTH_STATE_TTL = 10 * 60  # 10 minutes
 
 
+async def _record_failed_login(
+    db: AsyncSession,
+    ip: str,
+    auth_method: str,
+    user: User | None = None,
+) -> None:
+    """Record a failed login attempt (fire-and-forget style, logs on error).
+
+    If a user is provided, also sends a failure notification via email and Telegram.
+    """
+    try:
+        record = LoginRecord(
+            user_id=user.id if user else None,
+            ip_address=ip,
+            auth_method=auth_method,
+        )
+        db.add(record)
+        await db.commit()
+        await db.refresh(record)
+    except Exception:
+        await db.rollback()
+        return
+
+    # Fire-and-forget notification if we know the user
+    if user and (user.email or user.telegram_chat_id):
+        from app.core.email import send_failed_login_notification
+
+        await send_failed_login_notification(
+            email_to=user.email or "",
+            display_name=user.display_name,
+            ip_address=ip,
+            auth_method=auth_method,
+            timestamp=record.created_at,
+            telegram_chat_id=user.telegram_chat_id,
+            locale=user.locale or "en",
+        )
+
+
 def _generate_oauth_state(provider: str) -> str:
     """Generate a random state token that encodes the provider, store it in memory."""
     state = f"{provider}:{secrets.token_urlsafe(32)}"
@@ -143,7 +181,7 @@ async def _exchange_keycloak_token(
 
 
 def _build_google_auth_url(redirect_uri: str) -> str:
-    """Build the Google OAuth2 authorization URL. Runs synchronously (no network)."""
+    """Build the Google OAuth2 authorization URL."""
     session = OAuth2Session(
         client_id=settings.GOOGLE_CLIENT_ID,
         redirect_uri=redirect_uri,
@@ -160,7 +198,7 @@ def _build_google_auth_url(redirect_uri: str) -> str:
 
 
 def _build_github_auth_url(redirect_uri: str) -> str:
-    """Build the GitHub OAuth2 authorization URL. Runs synchronously (no network)."""
+    """Build the GitHub OAuth2 authorization URL."""
     session = OAuth2Session(
         client_id=settings.GITHUB_CLIENT_ID,
         redirect_uri=redirect_uri,
@@ -185,7 +223,6 @@ def _exchange_google_token(code: str, redirect_uri: str) -> dict[str, Any]:
         client_secret=settings.GOOGLE_CLIENT_SECRET,
         code=code,
     )
-    # Fetch user info with the access token
     resp = session.get(GOOGLE_USERINFO_URL)
     resp.raise_for_status()
     userinfo = resp.json()
@@ -208,12 +245,10 @@ def _exchange_github_token(code: str, redirect_uri: str) -> dict[str, Any]:
         client_secret=settings.GITHUB_CLIENT_SECRET,
         code=code,
     )
-    # Fetch GitHub user profile
     resp = session.get(GITHUB_USER_URL)
     resp.raise_for_status()
     github_user = resp.json()
 
-    # Fetch emails (GitHub may not return email in /user)
     emails_resp = session.get(GITHUB_USER_EMAILS_URL)
     emails_resp.raise_for_status()
     emails = emails_resp.json()
@@ -231,7 +266,7 @@ def _exchange_github_token(code: str, redirect_uri: str) -> dict[str, Any]:
 
 
 async def _run_in_executor(func, *args):
-    """Run a synchronous function in a thread pool executor to avoid blocking."""
+    """Run a synchronous function in a thread pool executor."""
     return await asyncio.get_event_loop().run_in_executor(None, func, *args)
 
 
@@ -268,13 +303,12 @@ async def get_oauth_providers():
 
 
 async def _create_token_pair(user: User, db: AsyncSession) -> tuple[str, str, int]:
-    """Create an access token + refresh token pair and persist the refresh token jti."""
+    """Create an access token + refresh token pair."""
     access_token = create_access_token(
         subject=str(user.id), token_version=user.token_version
     )
     refresh_token_str, jti = create_refresh_token(subject=str(user.id))
 
-    # Decode to get expiry for storage
     payload = jwt.decode(
         refresh_token_str,
         settings.SECRET_KEY,
@@ -282,7 +316,6 @@ async def _create_token_pair(user: User, db: AsyncSession) -> tuple[str, str, in
     )
     expires_at = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
 
-    # Store refresh token in database for revocation checks
     rt = RefreshToken(
         jti=jti,
         user_id=user.id,
@@ -316,6 +349,7 @@ async def oauth_callback(
     db: AsyncSession = Depends(get_db),
 ):
     ip = _get_client_ip(raw_request)
+    auth_method = f"oauth:{request.provider}"
 
     # Validate OAuth state token (CSRF protection)
     _cleanup_expired_states()
@@ -325,6 +359,7 @@ async def oauth_callback(
             request.provider,
             ip,
         )
+        await _record_failed_login(db, ip, auth_method)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
@@ -347,6 +382,7 @@ async def oauth_callback(
             )
         except Exception as e:
             logger.error("Google token exchange failed: %s", e)
+            await _record_failed_login(db, ip, auth_method)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="OAuth provider returned an error. Please try again later.",
@@ -363,6 +399,7 @@ async def oauth_callback(
             )
         oidc_config = await _discover_keycloak_config()
         if not oidc_config:
+            await _record_failed_login(db, ip, auth_method)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Failed to fetch Keycloak OIDC configuration",
@@ -373,6 +410,7 @@ async def oauth_callback(
             )
         except Exception as e:
             logger.error("Keycloak token exchange failed: %s", e)
+            await _record_failed_login(db, ip, auth_method)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="OAuth provider returned an error. Please try again later.",
@@ -389,6 +427,7 @@ async def oauth_callback(
             )
         except Exception as e:
             logger.error("GitHub token exchange failed: %s", e)
+            await _record_failed_login(db, ip, auth_method)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="OAuth provider returned an error. Please try again later.",
@@ -411,6 +450,7 @@ async def oauth_callback(
     onboarding_required = False
     if not oauth_acc:
         if not settings.REGISTRATION_ENABLED:
+            await _record_failed_login(db, ip, auth_method)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail={
@@ -442,11 +482,12 @@ async def oauth_callback(
         user = result.scalar_one()
 
     access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
-    # Record login
+
+    # Record successful login
     login_record = LoginRecord(
         user_id=user.id,
         ip_address=ip,
-        auth_method=f"oauth:{request.provider}",
+        auth_method=auth_method,
     )
     db.add(login_record)
     await db.commit()
@@ -457,7 +498,7 @@ async def oauth_callback(
             email_to=user.email or "",
             display_name=user.display_name,
             ip_address=ip,
-            auth_method=f"oauth:{request.provider}",
+            auth_method=auth_method,
             timestamp=login_record.created_at,
             telegram_chat_id=user.telegram_chat_id,
             locale=user.locale or "en",
@@ -498,7 +539,6 @@ async def refresh_token(
             },
         )
 
-    # Verify it's a refresh token
     if payload.get("type") != "refresh":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -517,7 +557,6 @@ async def refresh_token(
             },
         )
 
-    # Check that the refresh token exists in DB and is not revoked
     result = await db.execute(
         select(RefreshToken).where(
             RefreshToken.jti == jti,
@@ -537,10 +576,8 @@ async def refresh_token(
             },
         )
 
-    # Revoke the old refresh token (token rotation)
     rt.revoked_at = datetime.now(timezone.utc)
 
-    # Fetch user to validate token_version
     result = await db.execute(select(User).where(User.id == rt.user_id))
     user = result.scalar_one_or_none()
     if not user:
@@ -549,7 +586,6 @@ async def refresh_token(
             detail={"error": {"code": "invalid_token", "message": "User not found"}},
         )
 
-    # Issue new token pair
     access_token, refresh_token_str, expires_in = await _create_token_pair(user, db)
     set_access_token_cookie(response, access_token)
     set_refresh_token_cookie(response, refresh_token_str)
@@ -590,7 +626,7 @@ async def logout(
                     rt.revoked_at = datetime.now(timezone.utc)
                     await db.commit()
         except JWTError:
-            pass  # Silently ignore invalid tokens on logout
+            pass
 
     clear_auth_cookies(response)
     return StatusOk()

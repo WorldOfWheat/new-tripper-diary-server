@@ -138,6 +138,7 @@ class AdminUserItem(BaseModel):
     avatar_url: str | None = None
     has_master_key: bool = False
     entry_count: int = 0
+    passkey_count: int = 0
     created_at: datetime
 
 
@@ -166,6 +167,14 @@ async def list_users(
         e_result = await db.execute(select(Entry).where(Entry.user_id == u.id))
         entry_count = len(e_result.scalars().all())
 
+        # Count passkeys
+        from app.models.user import PasskeyCredential
+
+        pk_result = await db.execute(
+            select(PasskeyCredential).where(PasskeyCredential.user_id == u.id)
+        )
+        passkey_count = len(pk_result.scalars().all())
+
         items.append(
             AdminUserItem(
                 user_id=u.id,
@@ -174,6 +183,7 @@ async def list_users(
                 avatar_url=u.avatar_url,
                 has_master_key=has_mk,
                 entry_count=entry_count,
+                passkey_count=passkey_count,
                 created_at=u.created_at,
             )
         )

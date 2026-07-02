@@ -75,7 +75,9 @@ class LoginRecord(Base):
     __tablename__ = "login_records"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id"), index=True, nullable=True
+    )
     ip_address: Mapped[str] = mapped_column(String(45))
     auth_method: Mapped[str] = mapped_column(
         String(50)
