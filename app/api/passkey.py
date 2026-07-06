@@ -122,6 +122,39 @@ async def passkey_list_credentials(
     return schemas.PasskeyCredentialListResponse(credentials=items)
 
 
+@router.patch(
+    "/credentials/{credential_id}", response_model=schemas.PasskeyCredentialItem
+)
+async def passkey_rename_credential(
+    credential_id: str,
+    request: schemas.PasskeyRenameRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Rename a passkey credential for the current user."""
+    cred = await _get_credential_by_credential_id(db, credential_id)
+    if not cred or cred.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Passkey credential not found.",
+        )
+
+    if not request.display_name.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Display name cannot be empty.",
+        )
+
+    cred.display_name = request.display_name.strip()
+    await db.commit()
+
+    return schemas.PasskeyCredentialItem(
+        credential_id=cred.credential_id,
+        display_name=cred.display_name,
+        created_at=cred.created_at,
+    )
+
+
 @router.delete(
     "/credentials/{credential_id}", response_model=schemas.PasskeyDeleteResponse
 )
@@ -457,6 +490,7 @@ async def passkey_login_complete(
         user_id=user.id,
         ip_address=ip,
         auth_method="passkey",
+        success=True,
     )
     db.add(login_record)
     await db.commit()

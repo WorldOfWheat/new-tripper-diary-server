@@ -82,6 +82,7 @@ class LoginRecord(Base):
     auth_method: Mapped[str] = mapped_column(
         String(50)
     )  # e.g. "oauth:google", "oauth:github", "passkey"
+    success: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

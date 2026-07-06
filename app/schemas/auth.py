@@ -89,6 +89,10 @@ class PasskeyCredentialListResponse(BaseModel):
     credentials: list[PasskeyCredentialItem]
 
 
+class PasskeyRenameRequest(BaseModel):
+    display_name: str
+
+
 class PasskeyDeleteResponse(BaseModel):
     status: str = "ok"
 

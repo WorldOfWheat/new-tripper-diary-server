@@ -77,6 +77,7 @@ class LoginRecordItem(BaseModel):
     id: UUID
     ip_address: str
     auth_method: str
+    success: bool = True
     created_at: datetime
 
     model_config = {"from_attributes": True}

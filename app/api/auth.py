@@ -52,6 +52,7 @@ async def _record_failed_login(
             user_id=user.id if user else None,
             ip_address=ip,
             auth_method=auth_method,
+            success=False,
         )
         db.add(record)
         await db.commit()
@@ -488,6 +489,7 @@ async def oauth_callback(
         user_id=user.id,
         ip_address=ip,
         auth_method=auth_method,
+        success=True,
     )
     db.add(login_record)
     await db.commit()
