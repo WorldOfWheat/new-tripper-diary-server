@@ -7,9 +7,59 @@ request logger, and returns safe error messages to the client.
 import logging
 
 from fastapi import HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 logger = logging.getLogger("request")
+
+
+def _format_validation_message(exc: RequestValidationError) -> str:
+    """Build a human-readable message from a RequestValidationError.
+
+    Pydantic prefixes custom ``ValueError`` messages with ``"Value error, "``
+    and includes the field location. We strip that noise so the client can
+    display the message directly.
+    """
+    parts: list[str] = []
+    for error in exc.errors():
+        msg = str(error.get("msg", "")).strip()
+        # Strip Pydantic's "Value error, " / "Assertion failed, " prefixes
+        for prefix in ("Value error, ", "Assertion failed, "):
+            if msg.startswith(prefix):
+                msg = msg[len(prefix) :]
+                break
+        if msg and msg not in parts:
+            parts.append(msg)
+    return "; ".join(parts) or "Invalid request payload."
+
+
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Return FastAPI 422 validation errors in the app's standard error shape.
+
+    FastAPI's default 422 body is ``{"detail": [ ... ]}`` where ``detail`` is a
+    list of error objects. The frontend expects a consistent
+    ``{"error": {"code", "message"}}`` envelope, so we normalise it here.
+    """
+    message = _format_validation_message(exc)
+
+    logger.warning(
+        "%s %s -> 422: %s",
+        request.method,
+        request.url.path,
+        message,
+    )
+
+    return JSONResponse(
+        status_code=422,
+        content={
+            "error": {
+                "code": "validation_error",
+                "message": message,
+            }
+        },
+    )
 
 
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:

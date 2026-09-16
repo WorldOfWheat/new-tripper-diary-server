@@ -3,6 +3,7 @@ import os
 import subprocess
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 import uvicorn
@@ -49,7 +50,11 @@ from app.api import (
 )
 from app.core.ratelimit import RateLimitMiddleware
 from app.core.request_logger import RequestLogMiddleware
-from app.core.error_handler import http_exception_handler, unhandled_exception_handler
+from app.core.error_handler import (
+    http_exception_handler,
+    unhandled_exception_handler,
+    validation_exception_handler,
+)
 from app.core.config import settings  # noqa: E402
 from app.db.database import engine
 from app.models.base import Base
@@ -93,6 +98,7 @@ app = FastAPI(
 
 # Register global exception handlers
 app.add_exception_handler(HTTPException, http_exception_handler)
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
 app.add_exception_handler(Exception, unhandled_exception_handler)
 
 
