@@ -4,6 +4,10 @@ from pydantic import field_validator
 
 
 class Settings(BaseSettings):
+    # Runtime environment: "development" | "test" | "production".
+    # Defaults to "development" so an unset ENV never enables test-only code.
+    ENV: str = "development"
+
     DATABASE_URL: str = "sqlite+aiosqlite:///./test.db"
 
     SECRET_KEY: str
@@ -68,6 +72,15 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_USERNAME: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+    @property
+    def is_test(self) -> bool:
+        """True only when ENV is explicitly set to TEST.
+
+        Used to gate test-only endpoints and to relax cookie flags so that
+        integration tests can run over plain HTTP on localhost.
+        """
+        return self.ENV.strip().upper() == "TEST"
 
     @property
     def cors_origin_list(self) -> List[str]:

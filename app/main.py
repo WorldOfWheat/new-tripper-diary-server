@@ -160,6 +160,18 @@ app.include_router(admin.router, prefix="/api/v1")
 app.include_router(passkey.router, prefix="/api/v1")
 app.include_router(telegram_bot.router, prefix="/api/v1")
 
+# Test-only router. The router is always registered so that the ENV check is
+# evaluated per-request (not at import time), but every handler self-guards and
+# returns 404 unless ENV=TEST. See app/api/testing.py.
+from app.api import testing  # noqa: E402
+
+app.include_router(testing.router, prefix="/api/v1")
+if settings.is_test:
+    logger.warning(
+        "TESTING ROUTER ACTIVE (/api/v1/testing/*) — ENV=TEST. "
+        "Never run this configuration in production."
+    )
+
 
 @app.get("/health")
 def health_check():
