@@ -150,13 +150,61 @@ tripper-diary-server/
 
 ## Testing
 
-```bash
-# Run all tests
-pytest
+The suite runs on in-memory SQLite and needs **no external services** — no
+Postgres, no S3, no OAuth provider. 263 tests complete in ~6 seconds.
 
-# Run with coverage
-pytest --cov=app
+### Quick start
+
+```bash
+./test.sh
 ```
+
+This runs the full suite with a coverage summary:
+
+```
+TOTAL                         2802    369    87%
+261 passed, 2 skipped in 6.33s
+```
+
+### Options
+
+| Command                | Effect                             |
+| ---------------------- | ---------------------------------- |
+| `./test.sh`            | Tests + terminal coverage summary  |
+| `./test.sh --html`     | Also write `htmlcov/index.html`    |
+| `./test.sh --xml`      | Also write `coverage.xml` (for CI) |
+| `./test.sh --no-cov`   | Plain pytest, no coverage overhead |
+| `./test.sh -k entries` | Extra args are forwarded to pytest |
+
+### Environment variables
+
+`test.sh` exports dummy values for the variables that
+[`app/core/config.py`](app/core/config.py) requires, so it works out of the box
+with no `.env` file. Each is applied only when not already set, so a real
+`.env` or shell export always takes precedence.
+
+| Variable                | Why it is needed                                       |
+| ----------------------- | ------------------------------------------------------ |
+| `SECRET_KEY`            | Required, no default; must be ≥32 characters           |
+| `S3_BUCKET_NAME`        | Required, no default                                   |
+| `S3_ENDPOINT_URL`       | Non-empty credentials needed for presigned-URL signing |
+| `S3_REGION_NAME`        | ″                                                      |
+| `S3_ACCESS_KEY_ID`      | ″ (signing is local — no network call is made)         |
+| `S3_SECRET_ACCESS_KEY`  | ″                                                      |
+| `TELEGRAM_BOT_TOKEN`    | `/me/telegram/request-link` returns 503 without it     |
+| `TELEGRAM_BOT_USERNAME` | ″                                                      |
+
+### Running pytest directly
+
+```bash
+uv run pytest -q
+uv run pytest --cov=app --cov-report=term-missing
+```
+
+### CI
+
+[`.github/workflows/tests.yml`](.github/workflows/tests.yml) runs the same
+suite on every push/PR, with the identical dummy env vars.
 
 ## Production Considerations
 
