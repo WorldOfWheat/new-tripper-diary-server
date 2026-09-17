@@ -228,6 +228,27 @@ async def re_key(
                 fs.nonce_b64 = rewrapped.nonce_b64
                 fs.version = rewrapped.version
 
+    # 6. Batch update all prekey private keys (re-wrapped with new master key).
+    # These live in their own append-only table, so they must be re-wrapped
+    # explicitly — otherwise they stay encrypted with the old master key.
+    if request.prekey_private_keys:
+        from app.models.crypto import PrekeyPrivateKey
+
+        pk_map = {p.prekey_id: p for p in request.prekey_private_keys}
+        result = await db.execute(
+            select(PrekeyPrivateKey).where(
+                PrekeyPrivateKey.user_id == current_user.id,
+                PrekeyPrivateKey.prekey_id.in_(list(pk_map.keys())),
+            )
+        )
+        for pk in result.scalars().all():
+            rewrapped = pk_map.get(pk.prekey_id)
+            if rewrapped:
+                pk.ciphertext_b64 = rewrapped.ciphertext_b64
+                pk.alg = rewrapped.alg
+                pk.nonce_b64 = rewrapped.nonce_b64
+                pk.version = rewrapped.version
+
     await db.commit()
     return StatusOk()
 

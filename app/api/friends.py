@@ -55,6 +55,7 @@ async def create_friend_request(
         sender_id=current_user.id,
         type=request.handshake_message.type,
         sender_identity_version=request.handshake_message.sender_identity_version,
+        recipient_prekey_id=request.handshake_message.recipient_prekey_id,
         sender_ephemeral_public_key_b64=request.handshake_message.sender_ephemeral_public_key_b64,
         payload_ciphertext=request.handshake_message.payload_cipher.ciphertext_b64,
         payload_alg=request.handshake_message.payload_cipher.alg,
@@ -137,6 +138,7 @@ async def list_handshake_messages(
                 handshake_message=schemas.FriendHandshakeMessage(
                     type=msg.type,
                     sender_identity_version=msg.sender_identity_version,
+                    recipient_prekey_id=msg.recipient_prekey_id,
                     sender_ephemeral_public_key_b64=msg.sender_ephemeral_public_key_b64,
                     payload_cipher=schemas.CipherEnvelope(
                         ciphertext_b64=msg.payload_ciphertext,
@@ -170,6 +172,7 @@ async def post_handshake_message(
         sender_id=current_user.id,
         type=request.handshake_message.type,
         sender_identity_version=request.handshake_message.sender_identity_version,
+        recipient_prekey_id=request.handshake_message.recipient_prekey_id,
         sender_ephemeral_public_key_b64=request.handshake_message.sender_ephemeral_public_key_b64,
         payload_ciphertext=request.handshake_message.payload_cipher.ciphertext_b64,
         payload_alg=request.handshake_message.payload_cipher.alg,
