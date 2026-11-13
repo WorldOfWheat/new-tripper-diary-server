@@ -57,7 +57,14 @@ def _get_logger() -> logging.Logger:
 
 
 def _get_hmac_key() -> bytes:
-    """Derive an HMAC key from SECRET_KEY for signing audit entries."""
+    """Return the HMAC key used to sign audit entries.
+
+    A dedicated ``AUDIT_HMAC_KEY`` is preferred so that rotating ``SECRET_KEY``
+    does not invalidate the existing hash chain. When it is not configured we
+    fall back to a key derived from ``SECRET_KEY`` for backward compatibility.
+    """
+    if settings.AUDIT_HMAC_KEY:
+        return settings.AUDIT_HMAC_KEY.encode("utf-8")
     return hmac.digest(
         settings.SECRET_KEY.encode("utf-8"),
         b"audit-log-hmac-v1",
@@ -217,56 +224,3 @@ def log_admin_action(
     if extra:
         details.update(extra)
     log_event("admin_action", **details)
-
-
-def log_auth_failure(
-    ip: str,
-    reason: str,
-    user_id: str | None = None,
-    email: str | None = None,
-    provider: str | None = None,
-) -> None:
-    """Log an authentication failure event."""
-    details: dict[str, Any] = {
-        "ip": ip,
-        "reason": reason,
-    }
-    if user_id:
-        details["user_id"] = user_id
-    if email:
-        details["email"] = email
-    if provider:
-        details["provider"] = provider
-    log_event("auth_failure", **details)
-
-
-def log_rate_limit_hit(
-    ip: str,
-    path: str,
-    user_id: str | None = None,
-) -> None:
-    """Log a rate limit exceeded event."""
-    details: dict[str, Any] = {
-        "ip": ip,
-        "path": path,
-    }
-    if user_id:
-        details["user_id"] = user_id
-    log_event("rate_limit_hit", **details)
-
-
-def log_unauthorized_access(
-    ip: str,
-    path: str,
-    user_id: str | None = None,
-    reason: str = "missing_token",
-) -> None:
-    """Log an unauthorized access attempt (401/403)."""
-    details: dict[str, Any] = {
-        "ip": ip,
-        "path": path,
-        "reason": reason,
-    }
-    if user_id:
-        details["user_id"] = user_id
-    log_event("unauthorized_access", **details)

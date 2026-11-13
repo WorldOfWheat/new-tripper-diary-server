@@ -4,6 +4,10 @@ from pydantic import field_validator
 
 
 class Settings(BaseSettings):
+    # Runtime environment: "development" | "test" | "production".
+    # Defaults to "development" so an unset ENV never enables test-only code.
+    ENV: str = "development"
+
     DATABASE_URL: str = "sqlite+aiosqlite:///./test.db"
 
     SECRET_KEY: str
@@ -43,6 +47,10 @@ class Settings(BaseSettings):
 
     # Path to the audit log file (newline-delimited JSON). If empty, audit logs go to stderr.
     AUDIT_LOG_PATH: str = ""
+    # Dedicated HMAC key for the audit log. Keep this stable across SECRET_KEY
+    # rotations so existing audit entries remain verifiable. If empty, the key
+    # is derived from SECRET_KEY (legacy behaviour).
+    AUDIT_HMAC_KEY: str = ""
 
     # Passkey / WebAuthn settings (used for frontend RP ID validation)
     PASSKEY_RP_ID: str = "localhost"
@@ -66,8 +74,30 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str = ""
     # The bot's username (without @) – used to display to users during linking
     TELEGRAM_BOT_USERNAME: str = ""
+    # Optional secret_token registered with Telegram. When set, incoming
+    # webhook calls must carry the matching X-Telegram-Bot-Api-Secret-Token.
+    TELEGRAM_WEBHOOK_SECRET: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+    @property
+    def is_test(self) -> bool:
+        """True only when ENV is explicitly set to TEST.
+
+        Used to gate test-only endpoints and to relax cookie flags so that
+        integration tests can run over plain HTTP on localhost.
+        """
+        return self.ENV.strip().upper() == "TEST"
+
+    @property
+    def is_production(self) -> bool:
+        """True only when ENV is explicitly set to production.
+
+        Production deployments must run Alembic migrations; the startup
+        ``create_all`` convenience is skipped so schema changes always go
+        through a reviewed migration.
+        """
+        return self.ENV.strip().lower() == "production"
 
     @property
     def cors_origin_list(self) -> List[str]:

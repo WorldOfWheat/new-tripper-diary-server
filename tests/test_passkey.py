@@ -146,7 +146,7 @@ class TestPasskeyRegisterComplete:
             cookies=cookies,
         )
         assert response.status_code == 400
-        assert "No pending registration" in response.json()["detail"]
+        assert "No pending registration" in response.json()["error"]["message"]
 
     @pytest.mark.asyncio
     async def test_register_complete_unauthorized(self, client: AsyncClient):
@@ -186,7 +186,7 @@ class TestPasskeyRegisterComplete:
             cookies=cookies,
         )
         assert response.status_code == 400
-        assert "failed" in response.json()["detail"].lower()
+        assert "failed" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_register_complete_pending_state_preserved_on_failure(
@@ -264,7 +264,7 @@ class TestPasskeyLoginComplete:
             },
         )
         assert response.status_code == 401
-        assert "not found" in response.json()["detail"].lower()
+        assert "not found" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_login_complete_no_pending_auth(
@@ -499,7 +499,7 @@ class TestPasskeyErrorHandling:
             )
 
         assert response.status_code == 409
-        assert "already registered" in response.json()["detail"].lower()
+        assert "already registered" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_register_begin_without_display_name(
@@ -566,3 +566,551 @@ class TestPasskeySignCount:
         )
         updated_cred = result.scalar_one()
         assert updated_cred.sign_count == 6
+
+
+# ─── Tests for GET /auth/passkey/credentials ───────────────────────────
+
+
+class TestPasskeyListCredentials:
+    @pytest.mark.asyncio
+    async def test_list_credentials_empty(self, client: AsyncClient, test_user: User):
+        """A user with no passkeys gets an empty list."""
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.get("/api/v1/auth/passkey/credentials", cookies=cookies)
+        assert response.status_code == 200
+        assert response.json() == {"credentials": []}
+
+    @pytest.mark.asyncio
+    async def test_list_credentials_returns_own_only(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """Only the current user's credentials are returned."""
+        other_user = User(display_name="other@example.com")
+        db_session.add(other_user)
+        await db_session.commit()
+        await db_session.refresh(other_user)
+
+        db_session.add_all(
+            [
+                PasskeyCredential(
+                    user_id=test_user.id,
+                    credential_id="mine-1",
+                    public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+                    sign_count=0,
+                    display_name="My Key",
+                ),
+                PasskeyCredential(
+                    user_id=other_user.id,
+                    credential_id="theirs-1",
+                    public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+                    sign_count=0,
+                    display_name="Their Key",
+                ),
+            ]
+        )
+        await db_session.commit()
+
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.get("/api/v1/auth/passkey/credentials", cookies=cookies)
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data["credentials"]) == 1
+        assert data["credentials"][0]["credential_id"] == "mine-1"
+        assert data["credentials"][0]["display_name"] == "My Key"
+        assert "created_at" in data["credentials"][0]
+
+    @pytest.mark.asyncio
+    async def test_list_credentials_unauthorized(self, client: AsyncClient):
+        response = await client.get("/api/v1/auth/passkey/credentials")
+        assert response.status_code == 401
+
+
+# ─── Tests for PATCH /auth/passkey/credentials/{id} ────────────────────
+
+
+class TestPasskeyRenameCredential:
+    @pytest.mark.asyncio
+    async def test_rename_success(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        cred = PasskeyCredential(
+            user_id=test_user.id,
+            credential_id="rename-cred",
+            public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+            sign_count=0,
+            display_name="Old Name",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.patch(
+            "/api/v1/auth/passkey/credentials/rename-cred",
+            json={"display_name": "  New Name  "},
+            cookies=cookies,
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["credential_id"] == "rename-cred"
+        assert data["display_name"] == "New Name"
+
+    @pytest.mark.asyncio
+    async def test_rename_not_found(self, client: AsyncClient, test_user: User):
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.patch(
+            "/api/v1/auth/passkey/credentials/does-not-exist",
+            json={"display_name": "Whatever"},
+            cookies=cookies,
+        )
+        assert response.status_code == 404
+        assert "not found" in response.json()["error"]["message"].lower()
+
+    @pytest.mark.asyncio
+    async def test_rename_wrong_owner(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        other_user = User(display_name="owner@example.com")
+        db_session.add(other_user)
+        await db_session.commit()
+        await db_session.refresh(other_user)
+
+        cred = PasskeyCredential(
+            user_id=other_user.id,
+            credential_id="owned-by-other",
+            public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+            sign_count=0,
+            display_name="Other Key",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.patch(
+            "/api/v1/auth/passkey/credentials/owned-by-other",
+            json={"display_name": "Hijacked"},
+            cookies=cookies,
+        )
+        assert response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_rename_empty_display_name(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        cred = PasskeyCredential(
+            user_id=test_user.id,
+            credential_id="empty-name-cred",
+            public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+            sign_count=0,
+            display_name="Keep Me",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.patch(
+            "/api/v1/auth/passkey/credentials/empty-name-cred",
+            json={"display_name": "   "},
+            cookies=cookies,
+        )
+        assert response.status_code == 400
+        assert "empty" in response.json()["error"]["message"].lower()
+
+    @pytest.mark.asyncio
+    async def test_rename_unauthorized(self, client: AsyncClient):
+        response = await client.patch(
+            "/api/v1/auth/passkey/credentials/whatever",
+            json={"display_name": "Nope"},
+        )
+        assert response.status_code == 401
+
+
+# ─── Tests for DELETE /auth/passkey/credentials/{id} ───────────────────
+
+
+class TestPasskeyDeleteCredential:
+    @pytest.mark.asyncio
+    async def test_delete_success(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        cred = PasskeyCredential(
+            user_id=test_user.id,
+            credential_id="delete-me",
+            public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+            sign_count=0,
+            display_name="Delete Me",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.delete(
+            "/api/v1/auth/passkey/credentials/delete-me", cookies=cookies
+        )
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+
+    @pytest.mark.asyncio
+    async def test_delete_not_found(self, client: AsyncClient, test_user: User):
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.delete(
+            "/api/v1/auth/passkey/credentials/never-existed", cookies=cookies
+        )
+        assert response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_delete_wrong_owner(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        other_user = User(display_name="owner2@example.com")
+        db_session.add(other_user)
+        await db_session.commit()
+        await db_session.refresh(other_user)
+
+        cred = PasskeyCredential(
+            user_id=other_user.id,
+            credential_id="not-yours",
+            public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+            sign_count=0,
+            display_name="Not Yours",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        cookies = _make_auth_cookies(str(test_user.id))
+        response = await client.delete(
+            "/api/v1/auth/passkey/credentials/not-yours", cookies=cookies
+        )
+        assert response.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_delete_unauthorized(self, client: AsyncClient):
+        response = await client.delete("/api/v1/auth/passkey/credentials/whatever")
+        assert response.status_code == 401
+
+
+# ─── Tests for register/complete success path ──────────────────────────
+
+
+def _make_registration_credential_json(
+    credential_id: str, display_name: str = "Test"
+) -> dict:
+    """Build a browser-like registration credential payload."""
+    return {
+        "credential": {
+            "id": credential_id,
+            "rawId": base64.b64encode(credential_id.encode()).decode("utf-8"),
+            "response": {
+                "clientDataJSON": base64.b64encode(
+                    b'{"type":"webauthn.create"}'
+                ).decode("utf-8"),
+                "attestationObject": base64.b64encode(
+                    b"fake_attestation_object"
+                ).decode("utf-8"),
+            },
+            "type": "public-key",
+            "clientExtensionResults": {},
+            "transports": [],
+            "displayName": display_name,
+        }
+    }
+
+
+class TestPasskeyRegisterCompleteSuccess:
+    @pytest.mark.asyncio
+    async def test_register_complete_success(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """A valid (mocked) registration persists the credential and clears state."""
+        _clear_pending_state()
+        cookies = _make_auth_cookies(str(test_user.id))
+        await client.post(
+            "/api/v1/auth/passkey/register/begin",
+            json={"display_name": "Test"},
+            cookies=cookies,
+        )
+        assert len(_pending_registrations) == 1
+
+        with patch("app.api.passkey.verify_registration_response") as mock_verify:
+            mock_verify.return_value = MagicMock(
+                credential_public_key=bytes(range(32)),
+                sign_count=3,
+            )
+            response = await client.post(
+                "/api/v1/auth/passkey/register/complete",
+                json=_make_registration_credential_json("brand-new-cred", "My Key"),
+                cookies=cookies,
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"status": "ok"}
+        # Pending state is consumed on success
+        assert len(_pending_registrations) == 0
+
+        from sqlalchemy import select as sa_select
+
+        result = await db_session.execute(
+            sa_select(PasskeyCredential).where(
+                PasskeyCredential.credential_id == "brand-new-cred"
+            )
+        )
+        stored = result.scalar_one()
+        assert stored.user_id == test_user.id
+        assert stored.display_name == "My Key"
+        assert stored.sign_count == 3
+        assert stored.public_key_b64 == base64.b64encode(bytes(range(32))).decode(
+            "utf-8"
+        )
+
+    @pytest.mark.asyncio
+    async def test_register_complete_empty_public_key(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """A verification result without a public key stores an empty string."""
+        _clear_pending_state()
+        cookies = _make_auth_cookies(str(test_user.id))
+        await client.post(
+            "/api/v1/auth/passkey/register/begin",
+            json={"display_name": "Test"},
+            cookies=cookies,
+        )
+
+        with patch("app.api.passkey.verify_registration_response") as mock_verify:
+            mock_verify.return_value = MagicMock(
+                credential_public_key=None,
+                sign_count=None,
+            )
+            response = await client.post(
+                "/api/v1/auth/passkey/register/complete",
+                json=_make_registration_credential_json("no-pubkey-cred"),
+                cookies=cookies,
+            )
+
+        assert response.status_code == 200, response.text
+
+        from sqlalchemy import select as sa_select
+
+        result = await db_session.execute(
+            sa_select(PasskeyCredential).where(
+                PasskeyCredential.credential_id == "no-pubkey-cred"
+            )
+        )
+        stored = result.scalar_one()
+        assert stored.public_key_b64 == ""
+        assert stored.sign_count == 0
+
+    @pytest.mark.asyncio
+    async def test_register_complete_duplicate_credential(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """Registering an already-known credential id returns 409."""
+        _clear_pending_state()
+
+        db_session.add(
+            PasskeyCredential(
+                user_id=test_user.id,
+                credential_id="duplicate-cred-id",
+                public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+                sign_count=0,
+                display_name="Duplicate Test",
+            )
+        )
+        await db_session.commit()
+
+        cookies = _make_auth_cookies(str(test_user.id))
+        await client.post(
+            "/api/v1/auth/passkey/register/begin",
+            json={"display_name": "Test"},
+            cookies=cookies,
+        )
+
+        with patch("app.api.passkey.verify_registration_response") as mock_verify:
+            mock_verify.return_value = MagicMock(
+                credential_public_key=bytes(range(32)),
+                sign_count=1,
+            )
+            response = await client.post(
+                "/api/v1/auth/passkey/register/complete",
+                json=_make_registration_credential_json("duplicate-cred-id"),
+                cookies=cookies,
+            )
+
+        assert response.status_code == 409, response.text
+        assert "already registered" in response.json()["error"]["message"].lower()
+
+
+# ─── Tests for login/complete error branches ───────────────────────────
+
+
+class TestPasskeyLoginCompleteErrors:
+    @pytest.mark.asyncio
+    async def test_login_complete_user_not_found(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """Credential exists but its owning user row is gone → 401 'User not found'."""
+        _clear_pending_state()
+
+        cred = PasskeyCredential(
+            user_id=test_user.id,
+            credential_id="orphan-cred",
+            public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+            sign_count=0,
+            display_name="Orphan",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        begin_resp = await client.post("/api/v1/auth/passkey/login/begin")
+        challenge_b64 = begin_resp.json()["request_options"]["challenge"]
+
+        # Delete the user so _get_user_by_id returns None
+        await db_session.delete(test_user)
+        await db_session.commit()
+
+        response = await client.post(
+            "/api/v1/auth/passkey/login/complete",
+            json={"credential": _make_credential_json("orphan-cred", challenge_b64)},
+        )
+        assert response.status_code == 401
+        assert "user not found" in response.json()["error"]["message"].lower()
+
+    @pytest.mark.asyncio
+    async def test_login_complete_no_public_key(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """A credential with an empty public key → 401 'no public key'."""
+        _clear_pending_state()
+
+        cred = PasskeyCredential(
+            user_id=test_user.id,
+            credential_id="empty-pubkey-cred",
+            public_key_b64="",
+            sign_count=0,
+            display_name="Empty PubKey",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        begin_resp = await client.post("/api/v1/auth/passkey/login/begin")
+        challenge_b64 = begin_resp.json()["request_options"]["challenge"]
+
+        response = await client.post(
+            "/api/v1/auth/passkey/login/complete",
+            json={
+                "credential": _make_credential_json("empty-pubkey-cred", challenge_b64)
+            },
+        )
+        assert response.status_code == 401
+        assert "no public key" in response.json()["error"]["message"].lower()
+
+    @pytest.mark.asyncio
+    async def test_login_complete_verification_exception(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """If verify_authentication_response raises, respond 401."""
+        _clear_pending_state()
+
+        cred = PasskeyCredential(
+            user_id=test_user.id,
+            credential_id="verify-fail-cred",
+            public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+            sign_count=0,
+            display_name="Verify Fail",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        begin_resp = await client.post("/api/v1/auth/passkey/login/begin")
+        challenge_b64 = begin_resp.json()["request_options"]["challenge"]
+
+        with patch("app.api.passkey.verify_authentication_response") as mock_verify:
+            mock_verify.side_effect = ValueError("bad signature")
+            response = await client.post(
+                "/api/v1/auth/passkey/login/complete",
+                json={
+                    "credential": _make_credential_json(
+                        "verify-fail-cred", challenge_b64
+                    )
+                },
+            )
+
+        assert response.status_code == 401
+        assert "failed" in response.json()["error"]["message"].lower()
+
+    @pytest.mark.asyncio
+    async def test_login_complete_challenge_padding_branch(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """A challenge whose base64url length needs padding is decoded correctly."""
+        _clear_pending_state()
+
+        cred = PasskeyCredential(
+            user_id=test_user.id,
+            credential_id="padding-cred",
+            public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+            sign_count=0,
+            display_name="Padding",
+        )
+        db_session.add(cred)
+        await db_session.commit()
+
+        begin_resp = await client.post("/api/v1/auth/passkey/login/begin")
+        challenge_b64 = begin_resp.json()["request_options"]["challenge"]
+
+        # Strip padding to force the `padding != 4` branch inside the endpoint
+        unpadded = challenge_b64.rstrip("=")
+        assert len(unpadded) % 4 != 0
+
+        with patch("app.api.passkey.verify_authentication_response") as mock_verify:
+            mock_verify.return_value = MagicMock(new_sign_count=1)
+            response = await client.post(
+                "/api/v1/auth/passkey/login/complete",
+                json={"credential": _make_credential_json("padding-cred", unpadded)},
+            )
+
+        assert response.status_code == 200, response.text
+
+
+# ─── Tests for login notification dispatch ─────────────────────────────
+
+
+class TestPasskeyLoginNotification:
+    @pytest.mark.asyncio
+    async def test_login_sends_notification_when_email_present(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        """A user with an email triggers send_login_notification."""
+        _clear_pending_state()
+
+        test_user.email = "notify@example.com"
+        db_session.add(
+            PasskeyCredential(
+                user_id=test_user.id,
+                credential_id="notify-cred",
+                public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+                sign_count=0,
+                display_name="Notify",
+            )
+        )
+        await db_session.commit()
+
+        begin_resp = await client.post("/api/v1/auth/passkey/login/begin")
+        challenge_b64 = begin_resp.json()["request_options"]["challenge"]
+
+        with (
+            patch("app.api.passkey.verify_authentication_response") as mock_verify,
+            patch("app.api.passkey.send_login_notification") as mock_notify,
+        ):
+            mock_verify.return_value = MagicMock(new_sign_count=1)
+            mock_notify.return_value = None
+            response = await client.post(
+                "/api/v1/auth/passkey/login/complete",
+                json={
+                    "credential": _make_credential_json("notify-cred", challenge_b64)
+                },
+            )
+
+        assert response.status_code == 200, response.text
+        mock_notify.assert_awaited_once()
+        kwargs = mock_notify.await_args.kwargs
+        assert kwargs["email_to"] == "notify@example.com"
+        assert kwargs["auth_method"] == "passkey"

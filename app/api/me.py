@@ -34,14 +34,12 @@ async def get_master_key_challenge(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # First check if verifier exists (admin may have reset it)
     result = await db.execute(
         select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == current_user.id)
     )
     verifier = result.scalar_one_or_none()
 
     if not verifier:
-        # No master key verifier exists (e.g., admin reset) → tell user to set up
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={
@@ -110,17 +108,15 @@ async def upsert_master_key_verifier(
     return StatusOk()
 
 
-@router.post("/master-key/change", response_model=StatusOk)
-async def change_master_key(
-    request: schemas.MasterKeyChangeRequest,
+@router.post("/re-key", response_model=StatusOk)
+async def re_key(
+    request: schemas.ReKeyRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Change the master key verifier and re-encrypt the crypto identity private keys.
+    """Single atomic operation to change master key and re-wrap all encrypted data.
 
-    The client must first prove possession of the old master key by completing
-    a challenge (old_challenge_id + old_proof_b64), then provide the new
-    verifier parameters and the newly-re-encrypted private keys.
+    All updates happen in a single transaction — if anything fails, everything rolls back.
     """
     import uuid as _uuid
 
@@ -132,7 +128,6 @@ async def change_master_key(
         )
     )
     challenge = result.scalar_one_or_none()
-
     if not challenge:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Challenge not found"
@@ -146,7 +141,6 @@ async def change_master_key(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Challenge expired"
         )
 
-    # Fetch the old verifier to get the Ed25519 public key
     result = await db.execute(
         select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == current_user.id)
     )
@@ -156,12 +150,10 @@ async def change_master_key(
             status_code=status.HTTP_404_NOT_FOUND, detail="No master key verifier found"
         )
 
-    # Verify old proof
     try:
         challenge_bytes = base64.b64decode(challenge.challenge_b64)
         signature_bytes = base64.b64decode(request.old_proof_b64)
         verifier_bytes = base64.b64decode(old_verifier.verifier_b64)
-
         signed_message = signature_bytes + challenge_bytes
         nacl.bindings.crypto_sign_open(signed_message, verifier_bytes)
     except nacl.exceptions.BadSignatureError:
@@ -175,7 +167,7 @@ async def change_master_key(
             detail="Old master key verification failed",
         )
 
-    # 2. Update the MasterKeyVerifier with new params
+    # 2. Update MasterKeyVerifier with new params
     new_ver = request.new_verifier
     old_verifier.version = new_ver.verifier_version
     old_verifier.kdf_name = new_ver.kdf_params.name
@@ -186,7 +178,7 @@ async def change_master_key(
     old_verifier.verifier_b64 = new_ver.verifier_b64
     old_verifier.hint = new_ver.hint
 
-    # 3. Update the CryptoIdentity private keys
+    # 3. Update CryptoIdentity private keys
     result = await db.execute(
         select(CryptoIdentity).where(CryptoIdentity.user_id == current_user.id)
     )
@@ -200,6 +192,63 @@ async def change_master_key(
         identity.pk_aad = request.new_private_keys_wrapped_by_master.aad_b64
         identity.pk_version = request.new_private_keys_wrapped_by_master.version
 
+    # 4. Batch update all entry keys (re-wrapped with new master key)
+    from app.models.entry import Entry as EntryModel
+    from app.models.crypto import FriendSecret
+
+    if request.entries:
+        entry_map = {str(e.entry_id): e for e in request.entries}
+        entry_ids = [e.entry_id for e in request.entries]
+        result = await db.execute(
+            select(EntryModel).where(
+                EntryModel.entry_id.in_(entry_ids),
+                EntryModel.user_id == current_user.id,
+            )
+        )
+        for entry in result.scalars().all():
+            rewrapped = entry_map.get(str(entry.entry_id))
+            if rewrapped:
+                entry.entry_key_ciphertext = rewrapped.entry_key_ciphertext
+                entry.entry_key_alg = rewrapped.entry_key_alg
+                entry.entry_key_nonce = rewrapped.entry_key_nonce
+                entry.entry_key_aad = rewrapped.entry_key_aad
+                entry.entry_key_version = rewrapped.entry_key_version
+
+    # 5. Batch update all friend secrets
+    if request.friend_secrets:
+        fs_map = {str(fs.friend_user_id): fs for fs in request.friend_secrets}
+        result = await db.execute(
+            select(FriendSecret).where(FriendSecret.user_id == current_user.id)
+        )
+        for fs in result.scalars().all():
+            rewrapped = fs_map.get(str(fs.friend_user_id))
+            if rewrapped:
+                fs.ciphertext_b64 = rewrapped.ciphertext_b64
+                fs.alg = rewrapped.alg
+                fs.nonce_b64 = rewrapped.nonce_b64
+                fs.version = rewrapped.version
+
+    # 6. Batch update all prekey private keys (re-wrapped with new master key).
+    # These live in their own append-only table, so they must be re-wrapped
+    # explicitly — otherwise they stay encrypted with the old master key.
+    if request.prekey_private_keys:
+        from app.models.crypto import PrekeyPrivateKey
+
+        pk_map = {p.prekey_id: p for p in request.prekey_private_keys}
+        result = await db.execute(
+            select(PrekeyPrivateKey).where(
+                PrekeyPrivateKey.user_id == current_user.id,
+                PrekeyPrivateKey.prekey_id.in_(list(pk_map.keys())),
+            )
+        )
+        for pk in result.scalars().all():
+            rewrapped = pk_map.get(pk.prekey_id)
+            if rewrapped:
+                pk.ciphertext_b64 = rewrapped.ciphertext_b64
+                pk.alg = rewrapped.alg
+                pk.nonce_b64 = rewrapped.nonce_b64
+                pk.version = rewrapped.version
+
     await db.commit()
     return StatusOk()
 
@@ -211,14 +260,12 @@ async def request_telegram_link(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Generate a one-time verification code for linking a Telegram account."""
     if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_BOT_USERNAME:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Telegram bot is not configured",
         )
 
-    # Invalidate any existing unused codes for this user
     existing = await db.execute(
         select(TelegramLinkCode).where(
             TelegramLinkCode.user_id == current_user.id,
@@ -229,8 +276,7 @@ async def request_telegram_link(
     for code in existing.scalars().all():
         code.used = True
 
-    # Generate a new code
-    code = secrets.token_hex(8)  # 16-char hex code
+    code = secrets.token_hex(8)
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
 
     link_code = TelegramLinkCode(
@@ -252,7 +298,6 @@ async def request_telegram_link(
 async def telegram_link_status(
     current_user: User = Depends(get_current_user),
 ):
-    """Check if the current user has a Telegram account linked."""
     return schemas.TelegramLinkStatusResponse(
         linked=bool(current_user.telegram_chat_id),
         chat_id=current_user.telegram_chat_id,
@@ -264,11 +309,6 @@ async def unlink_telegram(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Unlink the current user's Telegram account.
-
-    Removes the Telegram chat ID so login notifications are no longer sent
-    via Telegram.
-    """
     if not current_user.telegram_chat_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -282,7 +322,6 @@ async def unlink_telegram(
 
     current_user.telegram_chat_id = None
     await db.commit()
-
     return schemas.TelegramUnlinkResponse()
 
 
@@ -291,12 +330,11 @@ async def get_login_history(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get the current user's login history (IP and timestamp)."""
     result = await db.execute(
         select(LoginRecord)
         .where(LoginRecord.user_id == current_user.id)
         .order_by(LoginRecord.created_at.desc())
-        .limit(50)
+        .limit(5)
     )
     records = list(result.scalars().all())
     return schemas.LoginHistoryResponse(records=records)
@@ -310,7 +348,6 @@ async def verify_master_key(
 ):
     import uuid as _uuid
 
-    # Fetch the challenge
     result = await db.execute(
         select(MasterKeyChallenge).where(
             MasterKeyChallenge.challenge_id == _uuid.UUID(request.challenge_id),
@@ -332,7 +369,6 @@ async def verify_master_key(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Challenge expired"
         )
 
-    # Fetch the verifier (Ed25519 public key)
     result = await db.execute(
         select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == current_user.id)
     )
@@ -343,14 +379,10 @@ async def verify_master_key(
             status_code=status.HTTP_404_NOT_FOUND, detail="Verifier not found"
         )
 
-    # Verify the signature using Ed25519 via crypto_sign_open
-    # Prepend the signature to the message and call crypto_sign_open
     try:
         challenge_bytes = base64.b64decode(challenge.challenge_b64)
         signature_bytes = base64.b64decode(request.proof_b64)
         verifier_bytes = base64.b64decode(verifier.verifier_b64)
-
-        # crypto_sign_open returns the original message if verification succeeds
         signed_message = signature_bytes + challenge_bytes
         nacl.bindings.crypto_sign_open(signed_message, verifier_bytes)
         return schemas.MasterKeyVerifyResponse(valid=True)
@@ -365,7 +397,6 @@ async def get_crypto_identity(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get the current user's crypto identity (public keys + wrapped private keys)."""
     result = await db.execute(
         select(CryptoIdentity).where(CryptoIdentity.user_id == current_user.id)
     )

@@ -3,6 +3,7 @@ import os
 import subprocess
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 import uvicorn
@@ -49,7 +50,11 @@ from app.api import (
 )
 from app.core.ratelimit import RateLimitMiddleware
 from app.core.request_logger import RequestLogMiddleware
-from app.core.error_handler import http_exception_handler, unhandled_exception_handler
+from app.core.error_handler import (
+    http_exception_handler,
+    unhandled_exception_handler,
+    validation_exception_handler,
+)
 from app.core.config import settings  # noqa: E402
 from app.db.database import engine
 from app.models.base import Base
@@ -66,9 +71,11 @@ async def lifespan(app: FastAPI):
     # Run startup self-checks
     await perform_startup_checks(COMMIT_HASH)
 
-    # Create all tables on startup (development only — use alembic in production)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # Create all tables on startup as a development convenience. Production
+    # deployments must use Alembic so every schema change is reviewed.
+    if not settings.is_production:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
 
     # Start background cleanup task
     cleanup_task = asyncio.create_task(run_periodic_cleanup(engine))
@@ -93,6 +100,7 @@ app = FastAPI(
 
 # Register global exception handlers
 app.add_exception_handler(HTTPException, http_exception_handler)
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
 app.add_exception_handler(Exception, unhandled_exception_handler)
 
 
@@ -159,6 +167,18 @@ app.include_router(shares.router, prefix="/api/v1")
 app.include_router(admin.router, prefix="/api/v1")
 app.include_router(passkey.router, prefix="/api/v1")
 app.include_router(telegram_bot.router, prefix="/api/v1")
+
+# Test-only router. The router is always registered so that the ENV check is
+# evaluated per-request (not at import time), but every handler self-guards and
+# returns 404 unless ENV=TEST. See app/api/testing.py.
+from app.api import testing  # noqa: E402
+
+app.include_router(testing.router, prefix="/api/v1")
+if settings.is_test:
+    logger.warning(
+        "TESTING ROUTER ACTIVE (/api/v1/testing/*) — ENV=TEST. "
+        "Never run this configuration in production."
+    )
 
 
 @app.get("/health")

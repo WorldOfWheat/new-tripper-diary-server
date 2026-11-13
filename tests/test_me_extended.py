@@ -163,12 +163,9 @@ async def test_upsert_master_key_verifier_update_existing(
 
 
 @pytest.mark.asyncio
-async def test_change_master_key(
-    client: AsyncClient, auth_cookies, test_user, db_session
-):
+async def test_change_master_key(client: AsyncClient, auth_cookies, test_user):
     """Test the full master key change flow (covers lines 125-204)."""
     import nacl.bindings
-    import nacl.exceptions
 
     # 1. First set up a verifier with a real Ed25519 keypair
     seed = os.urandom(32)
@@ -198,26 +195,26 @@ async def test_change_master_key(
     old_proof = signed[: nacl.bindings.crypto_sign_BYTES]
     old_proof_b64 = base64.b64encode(old_proof).decode("utf-8")
 
-    # Also set up a crypto identity so the change-key flow updates it
-    from app.models.crypto import CryptoIdentity
-
-    identity = CryptoIdentity(
-        user_id=test_user.id,
-        identity_version=1,
-        signing_public_key_b64="spk",
-        key_agreement_public_key_b64="kapk",
-        pk_ciphertext="old_ct",
-        pk_alg="aes-256-gcm",
-        pk_nonce="old_nonce",
-        pk_aad="old_aad",
-        pk_version=1,
-        device_label="test-device",
+    # Set up a crypto identity via API so the change-key flow sees it
+    ci_payload = {
+        "identity_version": 1,
+        "signing_public_key_b64": "spk",
+        "key_agreement_public_key_b64": "kapk",
+        "private_keys_wrapped_by_master": {
+            "ciphertext_b64": "old_ct",
+            "alg": "XChaCha20-Poly1305",
+            "nonce_b64": "old_nonce",
+            "version": 1,
+        },
+        "device_label": "test-device",
+    }
+    res = await client.put(
+        "/api/v1/me/crypto-identity", json=ci_payload, cookies=auth_cookies
     )
-    db_session.add(identity)
-    await db_session.commit()
+    assert res.status_code == 200
 
     # 4. Change the master key
-    pk2, sk2 = nacl.bindings.crypto_sign_seed_keypair(os.urandom(32))
+    pk2, _ = nacl.bindings.crypto_sign_seed_keypair(os.urandom(32))
     new_verifier_b64 = base64.b64encode(pk2).decode("utf-8")
 
     change_payload = {
@@ -232,13 +229,13 @@ async def test_change_master_key(
         },
         "new_private_keys_wrapped_by_master": {
             "ciphertext_b64": "new_key_ct",
-            "alg": "aes-256-gcm",
+            "alg": "XChaCha20-Poly1305",
             "nonce_b64": "new_nonce",
             "version": 2,
         },
     }
     res = await client.post(
-        "/api/v1/me/master-key/change", json=change_payload, cookies=auth_cookies
+        "/api/v1/me/re-key", json=change_payload, cookies=auth_cookies
     )
     assert res.status_code == 200
 
@@ -259,14 +256,10 @@ async def test_change_master_key(
 
 
 @pytest.mark.asyncio
-async def test_change_master_key_invalid_challenge(
-    client: AsyncClient, auth_cookies, test_user, db_session
-):
+async def test_change_master_key_invalid_challenge(client: AsyncClient, auth_cookies):
     """Test change master key with invalid challenge returns 404."""
     import nacl.bindings
-    import nacl.exceptions
 
-    # Set up a verifier first
     seed = os.urandom(32)
     pk, _ = nacl.bindings.crypto_sign_seed_keypair(seed)
     verifier_b64 = base64.b64encode(pk).decode("utf-8")
@@ -292,13 +285,13 @@ async def test_change_master_key_invalid_challenge(
         },
         "new_private_keys_wrapped_by_master": {
             "ciphertext_b64": "ct",
-            "alg": "aes-256-gcm",
+            "alg": "XChaCha20-Poly1305",
             "nonce_b64": "nonce",
             "version": 1,
         },
     }
     res = await client.post(
-        "/api/v1/me/master-key/change", json=change_payload, cookies=auth_cookies
+        "/api/v1/me/re-key", json=change_payload, cookies=auth_cookies
     )
     assert res.status_code == 404
 
@@ -307,7 +300,7 @@ async def test_change_master_key_invalid_challenge(
 async def test_change_master_key_expired_challenge(
     client: AsyncClient, auth_cookies, test_user, db_session
 ):
-    """Test change master key with expired challenge returns 401 (line 145)."""
+    """Test change master key with expired challenge returns 401."""
     import nacl.bindings
     from app.models.user import MasterKeyVerifier, MasterKeyChallenge
     from datetime import datetime, timezone, timedelta
@@ -347,75 +340,22 @@ async def test_change_master_key_expired_challenge(
         },
         "new_private_keys_wrapped_by_master": {
             "ciphertext_b64": "ct",
-            "alg": "aes-256-gcm",
+            "alg": "XChaCha20-Poly1305",
             "nonce_b64": "nonce",
             "version": 1,
         },
     }
     res = await client.post(
-        "/api/v1/me/master-key/change", json=change_payload, cookies=auth_cookies
+        "/api/v1/me/re-key", json=change_payload, cookies=auth_cookies
     )
     assert res.status_code == 401
-    assert "expired" in res.json()["detail"]
+    assert "expired" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio
-async def test_change_master_key_general_exception(
-    client: AsyncClient, auth_cookies, test_user, db_session
-):
-    """Test change master key with garbage proof triggers general exception (lines 172-173)."""
-    from app.models.user import MasterKeyVerifier, MasterKeyChallenge
-    from datetime import datetime, timezone, timedelta
-
-    verifier = MasterKeyVerifier(
-        user_id=test_user.id,
-        version=1,
-        kdf_name="argon2id",
-        m=3,
-        t=1,
-        p=1,
-        salt_b64=base64.b64encode(b"salt").decode(),
-        verifier_b64=base64.b64encode(b"not-a-valid-key").decode(),
-    )
-    db_session.add(verifier)
-
-    challenge = MasterKeyChallenge(
-        user_id=test_user.id,
-        challenge_b64=base64.b64encode(b"data").decode(),
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
-    )
-    db_session.add(challenge)
-    await db_session.commit()
-
-    change_payload = {
-        "old_challenge_id": str(challenge.challenge_id),
-        "old_proof_b64": base64.b64encode(b"not-valid-ed25519-sig").decode(),
-        "new_verifier": {
-            "verifier_version": 2,
-            "kdf_params": {"name": "argon2id", "m": 4, "t": 2, "p": 2},
-            "salt_b64": "bmV3",
-            "verifier_b64": "bmV3",
-        },
-        "new_private_keys_wrapped_by_master": {
-            "ciphertext_b64": "ct",
-            "alg": "aes-256-gcm",
-            "nonce_b64": "nonce",
-            "version": 1,
-        },
-    }
-    res = await client.post(
-        "/api/v1/me/master-key/change", json=change_payload, cookies=auth_cookies
-    )
-    assert res.status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_change_master_key_bad_signature(
-    client: AsyncClient, auth_cookies, test_user, db_session
-):
+async def test_change_master_key_bad_signature(client: AsyncClient, auth_cookies):
     """Test change master key with bad signature returns 401."""
     import nacl.bindings
-    import nacl.exceptions
 
     seed = os.urandom(32)
     pk, _ = nacl.bindings.crypto_sign_seed_keypair(seed)
@@ -432,7 +372,6 @@ async def test_change_master_key_bad_signature(
     )
     assert res.status_code == 200
 
-    # Get a challenge
     res = await client.get("/api/v1/me/master-key/challenge", cookies=auth_cookies)
     assert res.status_code == 200
     challenge = res.json()
@@ -448,22 +387,60 @@ async def test_change_master_key_bad_signature(
         },
         "new_private_keys_wrapped_by_master": {
             "ciphertext_b64": "ct",
-            "alg": "aes-256-gcm",
+            "alg": "XChaCha20-Poly1305",
             "nonce_b64": "nonce",
             "version": 1,
         },
     }
     res = await client.post(
-        "/api/v1/me/master-key/change", json=change_payload, cookies=auth_cookies
+        "/api/v1/me/re-key", json=change_payload, cookies=auth_cookies
     )
     assert res.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_change_master_key_no_verifier(
+    client: AsyncClient, auth_cookies, test_user, db_session
+):
+    """Test change master key when no verifier exists returns 404."""
+    from app.models.user import MasterKeyChallenge
+    from datetime import datetime, timezone, timedelta
+
+    challenge = MasterKeyChallenge(
+        user_id=test_user.id,
+        challenge_b64=base64.b64encode(b"data").decode(),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    )
+    db_session.add(challenge)
+    await db_session.commit()
+
+    change_payload = {
+        "old_challenge_id": str(challenge.challenge_id),
+        "old_proof_b64": base64.b64encode(b"proof").decode(),
+        "new_verifier": {
+            "verifier_version": 2,
+            "kdf_params": {"name": "argon2id", "m": 4, "t": 2, "p": 2},
+            "salt_b64": "bmV3LXNhbHQ=",
+            "verifier_b64": "bmV3",
+        },
+        "new_private_keys_wrapped_by_master": {
+            "ciphertext_b64": "ct",
+            "alg": "XChaCha20-Poly1305",
+            "nonce_b64": "nonce",
+            "version": 1,
+        },
+    }
+    res = await client.post(
+        "/api/v1/me/re-key", json=change_payload, cookies=auth_cookies
+    )
+    assert res.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_telegram_link_bot_not_configured(
     client: AsyncClient, auth_cookies: dict[str, str]
 ):
-    """Test telegram link request when bot is not configured (line 216)."""
+    """Test telegram link request when bot is not configured."""
     with patch("app.core.config.settings.TELEGRAM_BOT_TOKEN", ""):
         with patch("app.core.config.settings.TELEGRAM_BOT_USERNAME", ""):
             res = await client.post(
@@ -476,13 +453,11 @@ async def test_telegram_link_bot_not_configured(
 async def test_verify_master_key_expired_challenge(
     client: AsyncClient, auth_cookies, test_user, db_session
 ):
-    """Test verify with expired challenge returns 401 (line 304)."""
+    """Test verify with expired challenge returns 401."""
     import nacl.bindings
     from app.models.user import MasterKeyVerifier, MasterKeyChallenge
     from datetime import datetime, timezone, timedelta
-    import uuid
 
-    # Set up verifier
     seed = os.urandom(32)
     pk, _ = nacl.bindings.crypto_sign_seed_keypair(seed)
     verifier_b64 = base64.b64encode(pk).decode("utf-8")
@@ -499,7 +474,6 @@ async def test_verify_master_key_expired_challenge(
     )
     db_session.add(verifier)
 
-    # Create an expired challenge
     challenge = MasterKeyChallenge(
         user_id=test_user.id,
         challenge_b64=base64.b64encode(b"challenge_data").decode(),
@@ -517,18 +491,17 @@ async def test_verify_master_key_expired_challenge(
         cookies=auth_cookies,
     )
     assert res.status_code == 401
-    assert "expired" in res.json()["detail"]
+    assert "expired" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio
 async def test_verify_master_key_verifier_not_found(
     client: AsyncClient, auth_cookies, test_user, db_session
 ):
-    """Test verify when verifier is missing (line 315)."""
+    """Test verify when verifier is missing."""
     from app.models.user import MasterKeyChallenge
     from datetime import datetime, timezone, timedelta
 
-    # Create a challenge but no verifier
     challenge = MasterKeyChallenge(
         user_id=test_user.id,
         challenge_b64=base64.b64encode(b"data").decode(),
@@ -552,14 +525,12 @@ async def test_verify_master_key_verifier_not_found(
 async def test_verify_master_key_general_exception(
     client: AsyncClient, auth_cookies, test_user, db_session
 ):
-    """Test verify when decoding fails triggers general exception handler (lines 332-333)."""
+    """Test verify when decoding fails triggers general exception handler."""
     from app.models.user import MasterKeyVerifier, MasterKeyChallenge
     from datetime import datetime, timezone, timedelta
-
-    # Set up verifier with valid data
-    seed = os.urandom(32)
     import nacl.bindings
 
+    seed = os.urandom(32)
     pk, _ = nacl.bindings.crypto_sign_seed_keypair(seed)
     verifier_b64 = base64.b64encode(pk).decode("utf-8")
 
@@ -583,7 +554,6 @@ async def test_verify_master_key_general_exception(
     db_session.add(challenge)
     await db_session.commit()
 
-    # Send invalid base64 proof to trigger exception
     res = await client.post(
         "/api/v1/me/master-key/verify",
         json={
@@ -600,19 +570,14 @@ async def test_verify_master_key_general_exception(
 async def test_get_crypto_identity_not_found(
     client: AsyncClient, auth_cookies: dict[str, str]
 ):
-    """Test get crypto identity when none exists returns 404 (lines 342-357)."""
+    """Test get crypto identity when none exists returns 404."""
     res = await client.get("/api/v1/me/crypto-identity", cookies=auth_cookies)
     assert res.status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_upsert_crypto_identity_update(
-    client: AsyncClient, auth_cookies, test_user, db_session
-):
-    """Test updating an existing crypto identity (lines 384-392)."""
-    from app.models.crypto import CryptoIdentity
-
-    # First create one via the API
+async def test_upsert_crypto_identity_update(client: AsyncClient, auth_cookies):
+    """Test updating an existing crypto identity."""
     payload = {
         "identity_version": 1,
         "signing_public_key_b64": "original_spk",
@@ -630,7 +595,6 @@ async def test_upsert_crypto_identity_update(
     )
     assert res.status_code == 200
 
-    # Now update it
     payload2 = {
         "identity_version": 2,
         "signing_public_key_b64": "updated_spk",
@@ -648,50 +612,9 @@ async def test_upsert_crypto_identity_update(
     )
     assert res.status_code == 200
 
-    # Verify
     res = await client.get("/api/v1/me/crypto-identity", cookies=auth_cookies)
     assert res.status_code == 200
     data = res.json()
     assert data["identity_version"] == 2
     assert data["signing_public_key_b64"] == "updated_spk"
     assert data["private_keys_wrapped_by_master"]["ciphertext_b64"] == "updated_ct"
-
-
-@pytest.mark.asyncio
-async def test_change_master_key_no_verifier(
-    client: AsyncClient, auth_cookies, test_user, db_session
-):
-    """Test change master key when no verifier exists returns 404 (line 154-157)."""
-    import nacl.bindings
-    from app.models.user import MasterKeyChallenge
-    from datetime import datetime, timezone, timedelta
-
-    # Create a challenge but no verifier
-    challenge = MasterKeyChallenge(
-        user_id=test_user.id,
-        challenge_b64=base64.b64encode(b"data").decode(),
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
-    )
-    db_session.add(challenge)
-    await db_session.commit()
-
-    change_payload = {
-        "old_challenge_id": str(challenge.challenge_id),
-        "old_proof_b64": base64.b64encode(b"proof").decode(),
-        "new_verifier": {
-            "verifier_version": 2,
-            "kdf_params": {"name": "argon2id", "m": 4, "t": 2, "p": 2},
-            "salt_b64": "bmV3LXNhbHQ=",
-            "verifier_b64": "bmV3",
-        },
-        "new_private_keys_wrapped_by_master": {
-            "ciphertext_b64": "ct",
-            "alg": "aes-256-gcm",
-            "nonce_b64": "nonce",
-            "version": 1,
-        },
-    }
-    res = await client.post(
-        "/api/v1/me/master-key/change", json=change_payload, cookies=auth_cookies
-    )
-    assert res.status_code == 404

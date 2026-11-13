@@ -423,6 +423,20 @@ async def patch_entry(
     if request.visibility is not None:
         entry.visibility = request.visibility
 
+    # When switching to public, clear encryption fields so public viewers
+    # can read the entry without needing a decryption key.
+    if request.visibility == "public":
+        entry.entry_key_ciphertext = None
+        entry.entry_key_alg = None
+        entry.entry_key_nonce = None
+        entry.entry_key_aad = None
+        entry.entry_key_version = None
+        entry.payload_manifest_ciphertext = None
+        entry.payload_manifest_alg = None
+        entry.payload_manifest_nonce = None
+        entry.payload_manifest_aad = None
+        entry.payload_manifest_version = None
+
     await db.commit()
     return StatusOk()
 

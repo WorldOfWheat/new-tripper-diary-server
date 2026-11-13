@@ -25,6 +25,8 @@ from webauthn.helpers.structs import (
     AuthenticatorSelectionCriteria,
     UserVerificationRequirement,
     AuthenticationCredential,
+    AuthenticatorAttestationResponse,
+    AuthenticatorAssertionResponse,
 )
 from webauthn.helpers.exceptions import (
     InvalidRegistrationResponse,
@@ -38,7 +40,7 @@ from app.core.config import settings
 from app.core.security import create_access_token, create_refresh_token
 from app.models.user import User, PasskeyCredential, RefreshToken, LoginRecord
 from app.api.deps import get_current_user
-from app.api.auth import _get_client_ip, _create_token_pair
+from app.api.auth import _get_client_ip, _create_token_pair, _record_failed_login
 from app.core.email import send_login_notification
 
 router = APIRouter(prefix="/auth/passkey", tags=["Passkey"])
@@ -97,6 +99,82 @@ async def _get_credential_by_credential_id(
 @router.get("/status", response_model=schemas.PasskeyProvidersResponse)
 async def passkey_status():
     return schemas.PasskeyProvidersResponse(passkey_enabled=True)
+
+
+# ─── List & delete credentials ────────────────────────────────────────
+
+
+@router.get("/credentials", response_model=schemas.PasskeyCredentialListResponse)
+async def passkey_list_credentials(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List the current user's registered passkeys."""
+    credentials = await _get_credentials_for_user(db, current_user.id)
+    items = [
+        schemas.PasskeyCredentialItem(
+            credential_id=cred.credential_id,
+            display_name=cred.display_name,
+            created_at=cred.created_at,
+        )
+        for cred in credentials
+    ]
+    return schemas.PasskeyCredentialListResponse(credentials=items)
+
+
+@router.patch(
+    "/credentials/{credential_id}", response_model=schemas.PasskeyCredentialItem
+)
+async def passkey_rename_credential(
+    credential_id: str,
+    request: schemas.PasskeyRenameRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Rename a passkey credential for the current user."""
+    cred = await _get_credential_by_credential_id(db, credential_id)
+    if not cred or cred.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Passkey credential not found.",
+        )
+
+    if not request.display_name.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Display name cannot be empty.",
+        )
+
+    cred.display_name = request.display_name.strip()
+    await db.commit()
+
+    return schemas.PasskeyCredentialItem(
+        credential_id=cred.credential_id,
+        display_name=cred.display_name,
+        created_at=cred.created_at,
+    )
+
+
+@router.delete(
+    "/credentials/{credential_id}", response_model=schemas.PasskeyDeleteResponse
+)
+async def passkey_delete_credential(
+    credential_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unlink/delete a passkey credential for the current user."""
+    cred = await _get_credential_by_credential_id(db, credential_id)
+    if not cred or cred.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Passkey credential not found.",
+        )
+
+    await db.delete(cred)
+    await db.commit()
+
+    return schemas.PasskeyDeleteResponse(status="ok")
 
 
 # ─── Registration (requires authenticated user) ─────────────────────────
@@ -184,18 +262,17 @@ async def passkey_register_complete(
     try:
         credential = RegistrationCredential(
             id=request.credential["id"],
-            raw_id=request.credential["rawId"],
-            response={
-                "clientDataJSON": request.credential["response"]["clientDataJSON"],
-                "attestationObject": request.credential["response"][
-                    "attestationObject"
-                ],
-            },
-            type=request.credential.get("type", "public-key"),
-            client_extension_results=request.credential.get(
-                "clientExtensionResults", {}
+            raw_id=base64.b64decode(request.credential["rawId"]),
+            response=AuthenticatorAttestationResponse(
+                client_data_json=base64.b64decode(
+                    request.credential["response"]["clientDataJSON"]
+                ),
+                attestation_object=base64.b64decode(
+                    request.credential["response"]["attestationObject"]
+                ),
+                transports=request.credential.get("transports", []),
             ),
-            transports=request.credential.get("transports", []),
+            type=request.credential.get("type", "public-key"),
         )
 
         verification = verify_registration_response(
@@ -259,12 +336,12 @@ async def passkey_login_begin(
         user_verification=UserVerificationRequirement.PREFERRED,
     )
 
-    # Store the challenge as base64 string for easy comparison
+    # Store the challenge as raw bytes (the webauthn library expects raw bytes for verification)
     challenge_b64 = base64.b64encode(authentication_options.challenge).decode("utf-8")
 
     challenge_id = str(uuid.uuid4())
     _pending_authentications[challenge_id] = {
-        "challenge": challenge_b64,
+        "challenge": authentication_options.challenge,  # Store raw bytes, not base64
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -291,11 +368,13 @@ async def passkey_login_complete(
     """Complete passkey authentication. Returns JWT tokens."""
     rp_id = _get_rp_id()
     rp_origin = _get_rp_origin()
+    ip = _get_client_ip(raw_request)
 
     credential_id = request.credential["id"]
 
     passkey_cred = await _get_credential_by_credential_id(db, credential_id)
     if not passkey_cred:
+        await _record_failed_login(db, ip, "passkey")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey not found. Please register first.",
@@ -303,27 +382,36 @@ async def passkey_login_complete(
 
     user = await _get_user_by_id(db, passkey_cred.user_id)
     if not user:
+        await _record_failed_login(db, ip, "passkey")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found.",
         )
 
-    # Decode clientDataJSON to extract the challenge string
+    # Decode clientDataJSON to extract the challenge (base64url-encoded per WebAuthn spec)
     client_data_json = request.credential["response"]["clientDataJSON"]
     client_data_bytes = base64.b64decode(client_data_json)
     client_data = json.loads(client_data_bytes)
-    client_challenge = client_data.get("challenge", "")
+    client_challenge_b64url = client_data.get("challenge", "")
 
-    # Find the matching pending challenge
+    # Find the matching pending challenge by comparing raw bytes
     matched_challenge_id = None
-    challenge_str = None
+    challenge_bytes = None
     for cid, auth_state in list(_pending_authentications.items()):
-        if auth_state["challenge"] == client_challenge:
+        stored_challenge = auth_state["challenge"]
+        # clientDataJSON.challenge is base64url-encoded (RFC 4648 §5, no padding)
+        # Add padding then use urlsafe_b64decode to handle URL-safe characters
+        padding = 4 - len(client_challenge_b64url) % 4
+        if padding != 4:
+            client_challenge_b64url += "=" * padding
+        decoded_client_challenge = base64.urlsafe_b64decode(client_challenge_b64url)
+        if stored_challenge == decoded_client_challenge:
             matched_challenge_id = cid
-            challenge_str = auth_state["challenge"]
+            challenge_bytes = stored_challenge
             break
 
-    if not challenge_str:
+    if not challenge_bytes:
+        await _record_failed_login(db, ip, "passkey")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey authentication failed. No matching challenge found.",
@@ -336,6 +424,7 @@ async def passkey_login_complete(
         else None
     )
     if not stored_pub_key:
+        await _record_failed_login(db, ip, "passkey")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey credential has no public key.",
@@ -344,20 +433,22 @@ async def passkey_login_complete(
     try:
         authentication_credential = AuthenticationCredential(
             id=request.credential["id"],
-            raw_id=request.credential["rawId"],
-            response={
-                "clientDataJSON": request.credential["response"]["clientDataJSON"],
-                "authenticatorData": request.credential["response"][
-                    "authenticatorData"
-                ],
-                "signature": request.credential["response"]["signature"],
-            },
+            raw_id=base64.b64decode(request.credential["rawId"]),
+            response=AuthenticatorAssertionResponse(
+                client_data_json=base64.b64decode(
+                    request.credential["response"]["clientDataJSON"]
+                ),
+                authenticator_data=base64.b64decode(
+                    request.credential["response"]["authenticatorData"]
+                ),
+                signature=base64.b64decode(request.credential["response"]["signature"]),
+            ),
             type=request.credential.get("type", "public-key"),
         )
 
         verification = verify_authentication_response(
             credential=authentication_credential,
-            expected_challenge=challenge_str,
+            expected_challenge=challenge_bytes,
             expected_rp_id=rp_id,
             expected_origin=rp_origin,
             credential_public_key=stored_pub_key,
@@ -372,6 +463,7 @@ async def passkey_login_complete(
         import logging
 
         logging.getLogger(__name__).error("Passkey authentication failed: %s", e)
+        await _record_failed_login(db, ip, "passkey", user=user)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Passkey authentication failed. Please try again.",
@@ -393,12 +485,12 @@ async def passkey_login_complete(
 
     from app.core.cookies import set_access_token_cookie, set_refresh_token_cookie
 
-    # Record login
-    ip = _get_client_ip(raw_request)
+    # Record successful login
     login_record = LoginRecord(
         user_id=user.id,
         ip_address=ip,
         auth_method="passkey",
+        success=True,
     )
     db.add(login_record)
     await db.commit()
@@ -412,6 +504,7 @@ async def passkey_login_complete(
             auth_method="passkey",
             timestamp=login_record.created_at,
             telegram_chat_id=user.telegram_chat_id,
+            locale=user.locale or "en",
         )
 
     set_access_token_cookie(response, access_token)

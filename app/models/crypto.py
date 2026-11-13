@@ -1,6 +1,14 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, Integer, DateTime, ForeignKey, Uuid, Text
+from sqlalchemy import (
+    String,
+    Integer,
+    DateTime,
+    ForeignKey,
+    Uuid,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 from .base import Base
 
@@ -38,6 +46,39 @@ class Prekey(Base):
     )
     claimed_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id"), nullable=True
+    )
+
+
+class PrekeyPrivateKey(Base):
+    """Append-only storage for the PRIVATE half of a one-time prekey.
+
+    Each row holds ONE prekey private key, individually wrapped by the owner's
+    Master Key. Storing them as separate rows (instead of inside the single
+    `CryptoIdentity` bundle) makes writes idempotent and conflict-free:
+
+      * `INSERT ... ON CONFLICT (user_id, prekey_id) DO NOTHING` never overwrites
+        an existing key, so two devices refilling concurrently cannot clobber
+        each other's prekey private keys (the previous "last write wins" bug).
+      * The receiver fetches exactly the one prekey it needs, by `prekey_id`.
+
+    The server only ever sees ciphertext; it cannot unwrap these values.
+    """
+
+    __tablename__ = "prekey_private_keys"
+    __table_args__ = (
+        UniqueConstraint("user_id", "prekey_id", name="uq_prekey_private_user_prekey"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    prekey_id: Mapped[int] = mapped_column(Integer)
+    # Wrapped (XChaCha20-Poly1305) private key envelope fields
+    ciphertext_b64: Mapped[str] = mapped_column(Text)
+    alg: Mapped[str] = mapped_column(String(50))
+    nonce_b64: Mapped[str] = mapped_column(String)
+    version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 
 
@@ -87,6 +128,9 @@ class HandshakeMessage(Base):
     sender_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
     type: Mapped[str] = mapped_column(String(50))
     sender_identity_version: Mapped[int] = mapped_column(Integer)
+    # Which of the recipient's one-time prekeys the sender claimed.
+    # NULL for legacy handshakes that used the identity key directly.
+    recipient_prekey_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sender_ephemeral_public_key_b64: Mapped[str] = mapped_column(String)
     payload_ciphertext: Mapped[str] = mapped_column(String)
     payload_alg: Mapped[str] = mapped_column(String(50))

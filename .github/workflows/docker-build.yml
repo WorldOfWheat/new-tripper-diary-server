@@ -2,7 +2,8 @@ name: Build and Push Docker Image (Server)
 
 on:
   push:
-    branches: [master]
+    branches: [master, develope]
+    tags: ["v*"]
 
 jobs:
   build-and-push:
@@ -32,6 +33,7 @@ jobs:
           tags: |
             ghcr.io/worldofwheat/tripper-diary-server:latest
             ghcr.io/worldofwheat/tripper-diary-server:${{ github.sha }}
+            ghcr.io/worldofwheat/tripper-diary-server:${{ github.ref_name }}
 
       - name: Delete old image versions (keep last 3)
         uses: actions/delete-package-versions@v5

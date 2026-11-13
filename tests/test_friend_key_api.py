@@ -175,8 +175,15 @@ async def test_friend_key_agreement_handshake_api(
     assert identity_data["user_id"] == user_b_id
     assert identity_data["signing_public_key_b64"] == USER_B_SIGNING_PUB_B64
     assert identity_data["key_agreement_public_key_b64"] == USER_B_AGREEMENT_PUB_B64
-    # The identity-only endpoint returns a sentinel prekey
-    assert identity_data["one_time_prekey"]["prekey_id"] == 1
+    # The identity-only endpoint returns a non-claiming preview of the NEXT
+    # available prekey. Prekey 1 was already claimed in Step 5, so this must
+    # surface prekey 2 — and must NOT consume it.
+    assert identity_data["one_time_prekey"]["prekey_id"] == 2
+    assert identity_data["one_time_prekey"]["public_key_b64"] != ""
+
+    # The preview must be side-effect free: the prekey count is unchanged.
+    res = await client.get("/api/v1/me/prekeys/status", cookies=friend_cookies)
+    assert res.json()["remaining_one_time_prekeys"] == 1
 
     # ── Step 7: User A sends a friend request with handshake message ───────
     freq_payload = {

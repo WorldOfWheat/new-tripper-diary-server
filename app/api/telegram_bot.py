@@ -7,10 +7,11 @@ and binds the Telegram chat_id to the corresponding user account.
 """
 
 import logging
+import secrets
 from datetime import datetime, timezone
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +50,7 @@ class TelegramUpdate(BaseModel):
 @router.post("/webhook")
 async def telegram_webhook(
     payload: TelegramUpdate,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -56,7 +58,18 @@ async def telegram_webhook(
 
     Expected commands:
       /link <code>  — Link a Telegram chat to a user account.
+
+    When TELEGRAM_WEBHOOK_SECRET is configured, Telegram must send the same
+    value in X-Telegram-Bot-Api-Secret-Token; requests without it are rejected.
     """
+    if settings.TELEGRAM_WEBHOOK_SECRET:
+        provided = x_telegram_bot_api_secret_token or ""
+        if not secrets.compare_digest(provided, settings.TELEGRAM_WEBHOOK_SECRET):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid Telegram webhook secret",
+            )
+
     if not settings.TELEGRAM_BOT_TOKEN:
         # Bot not configured; silently ignore
         return {"ok": True}

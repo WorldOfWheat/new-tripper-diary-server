@@ -10,12 +10,42 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-
 from app.main import app
 from app.db.database import get_db
 from app.models.base import Base
 from app.models.user import User
 from app.core.security import create_access_token
+
+# Make JSONB work with SQLite by registering a type override.
+# This is needed because the Entry model uses JSONB (PostgreSQL-specific)
+# and tests run on SQLite in-memory.
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.sqlite import base as sqlite_dialect
+from sqlalchemy.ext.compiler import compiles
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(element, compiler, **kw):
+    """Render JSONB columns as JSON when using SQLite."""
+    return compiler.visit_JSON(element, **kw)
+
+
+@event.listens_for(Engine, "connect")
+def _set_sqlite_pragma(dbapi_connection, connection_record):
+    """Enable WAL mode for SQLite."""
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.close()
+
+
+# Disable rate limiting in tests to avoid intermittent 429 failures
+from app.core.ratelimit import RATE_LIMITS as _rl
+
+for _k in list(_rl):
+    _rl[_k] = (100000, 1)
+_rl["/"] = (100000, 1)
 
 # Use an in-memory SQLite database for testing
 SQLALCHEMY_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
@@ -108,8 +138,8 @@ def _mock_github_exchange(code: str, redirect_uri: str) -> dict:
 
 
 @pytest.fixture(autouse=True)
-def _patch_oauth_exchange():
-    """Automatically patch OAuth exchange functions and config so tests don't hit real providers."""
+def _patch_global_settings():
+    """Automatically patch settings and functions so tests don't hit real services."""
     with (
         patch("app.core.config.settings.GOOGLE_CLIENT_ID", "test-google-client-id"),
         patch(

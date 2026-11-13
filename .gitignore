@@ -12,5 +12,7 @@ wheels/
 .env
 !.env.example
 *.db
+test.db*
 .coverage
-.coverage
+coverage.xml
+htmlcov/
