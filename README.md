@@ -28,10 +28,12 @@ The server stores **only encrypted data** — it never has access to plaintext d
 - **Friends** — search users, send/receive friend requests with E2EE handshake
 - **Shares** — share encrypted entry keys with friends
 - **Friend secrets** — store wrapped shared secrets (for friend-specific encryption)
-- **Admin API** — user management, audit log, Telegram webhook config
-- **Telegram bot** — login notifications and bot integration
-- **Rate limiting** — per-IP rate limiting middleware
+- **Admin API** — user management, audit log, Telegram webhook config, S3 orphan cleanup
+- **Telegram bot** — login notifications, account linking, bot integration
+- **Localised notifications** — email and Telegram messages in English and Traditional Chinese (`zh-TW`), per-user locale
+- **Rate limiting** — per-IP sliding-window rate limiting middleware
 - **Request logging** — structured request/response logging
+- **Audit log** — append-only, HMAC-chained JSON log of admin actions
 
 ## Quick Start (Development)
 
@@ -104,54 +106,80 @@ This starts:
 ```
 tripper-diary-server/
 ├── app/
-│   ├── api/            # Route handlers
-│   │   ├── auth.py     # OAuth, JWT, passkey
-│   │   ├── me.py       # User profile, master key, crypto identity
-│   │   ├── entries.py  # Diary entries CRUD
-│   │   ├── objects.py  # S3 presigned URLs
-│   │   ├── friends.py  # Friend requests, handshake messages
-│   │   ├── prekeys.py  # Prekey management & claiming
-│   │   ├── shares.py   # Entry sharing
-│   │   ├── admin.py    # Admin operations
-│   │   ├── passkey.py  # WebAuthn endpoints
-│   │   └── telegram_bot.py
-│   ├── core/           # Config, security, middleware
-│   │   ├── config.py   # Pydantic settings
-│   │   ├── security.py # JWT, password hashing
-│   │   ├── s3.py       # S3 client
-│   │   ├── email.py    # SMTP email notifications
+│   ├── api/                  # Route handlers
+│   │   ├── auth.py           # OAuth (Google/GitHub/Keycloak), refresh, logout
+│   │   ├── passkey.py        # WebAuthn registration, login, credential management
+│   │   ├── me.py             # Profile, master key, re-key, crypto identity
+│   │   ├── entries.py        # Diary entries CRUD, public/friends listings, share keys
+│   │   ├── objects.py        # S3 presigned upload/download
+│   │   ├── friends.py        # Friend requests, search, handshake messages
+│   │   ├── friend_secrets.py # Wrapped shared secrets
+│   │   ├── prekeys.py        # Public prekeys, private-key storage, claiming
+│   │   ├── shares.py         # Entry sharing
+│   │   ├── admin.py          # Admin operations, audit log, S3 orphans
+│   │   ├── telegram_bot.py   # Telegram webhook (/link)
+│   │   ├── deps.py           # Auth/DB dependencies, client IP
+│   │   └── testing.py        # Test-only router (ENV=TEST only)
+│   ├── core/                 # Config, security, middleware
+│   │   ├── config.py         # Pydantic settings
+│   │   ├── security.py       # JWT creation/verification
+│   │   ├── cookies.py        # Auth cookie flags
+│   │   ├── s3.py             # S3 client & presigning
+│   │   ├── email.py          # SMTP + Telegram notifications
+│   │   ├── i18n.py           # en / zh-TW message templates
+│   │   ├── audit_logger.py   # HMAC-chained audit log
+│   │   ├── cleanup.py        # Periodic expired-record cleanup
+│   │   ├── startup_check.py  # Startup self-checks
+│   │   ├── error_handler.py  # Unified error envelope
 │   │   ├── ratelimit.py
 │   │   └── request_logger.py
-│   ├── db/             # Database session & engine
-│   ├── models/         # SQLAlchemy ORM models
-│   └── schemas/        # Pydantic request/response schemas
-├── alembic/            # Database migrations
-├── tests/              # pytest test suite
-├── scripts/            # Seed scripts
+│   ├── db/                   # Database session & engine
+│   ├── models/               # SQLAlchemy ORM models
+│   └── schemas/              # Pydantic request/response schemas
+├── alembic/                  # Database migrations
+├── docs/                     # Detailed documentation (see below)
+├── tests/                    # pytest test suite
+├── scripts/                  # Seed scripts
 ├── Dockerfile
 ├── pyproject.toml
+├── test.sh
 └── README.md
 ```
 
+## Documentation
+
+| Document | Contents |
+| -------- | -------- |
+| [docs/architecture.md](docs/architecture.md) | Components, request life cycle, middleware order, data model, encryption model |
+| [docs/api.md](docs/api.md) | Full endpoint reference, auth rules, error shape, rate limits |
+| [docs/testing.md](docs/testing.md) | Test suite layout, fixtures, `test.sh` options, CI |
+| [docs/deployment.md](docs/deployment.md) | Environment variables, Docker Compose, production checklist |
+
 ## API Endpoints
 
-| Prefix            | Description                                   |
-| ----------------- | --------------------------------------------- |
-| `GET /health`     | Health check                                  |
-| `/api/v1/auth`    | OAuth providers, login, refresh, logout       |
-| `/api/v1/me`      | Profile, master key, crypto identity, prekeys |
-| `/api/v1/entries` | Diary entries CRUD + friends/public listings  |
-| `/api/v1/objects` | S3 presigned upload/download URLs             |
-| `/api/v1/friends` | Friend requests, handshake, search            |
-| `/api/v1/prekeys` | Claim one-time prekeys, lookup identities     |
-| `/api/v1/shares`  | Incoming/outgoing entry shares                |
-| `/api/v1/admin`   | User management, audit log                    |
-| `/api/v1/passkey` | WebAuthn registration & login                 |
+| Prefix                    | Description                                        |
+| ------------------------- | -------------------------------------------------- |
+| `GET /health`             | Health check                                       |
+| `/api/v1/auth`            | OAuth providers, login, refresh, logout            |
+| `/api/v1/auth/passkey`    | WebAuthn registration, login, credential management |
+| `/api/v1/me`              | Profile, master key, re-key, crypto identity, Telegram link |
+| `/api/v1/entries`         | Diary entries CRUD + friends/public listings       |
+| `/api/v1/objects`         | S3 presigned upload/download URLs                  |
+| `/api/v1/friends`         | Friend requests, handshake, search                 |
+| `/api/v1/friend-secrets`  | Wrapped shared secrets for friends                 |
+| `/api/v1/prekeys`         | Claim one-time prekeys, lookup identities          |
+| `/api/v1/me/prekey-private-keys` | Append-only wrapped prekey private keys     |
+| `/api/v1/shares`          | Incoming/outgoing entry shares                     |
+| `/api/v1/admin`           | User management, audit log, S3 orphans             |
+| `/api/v1/telegram`        | Telegram bot webhook                               |
+| `/api/v1/testing`         | Test-only login (mounted only when `ENV=TEST`)     |
+
+See [docs/api.md](docs/api.md) for the complete endpoint reference.
 
 ## Testing
 
 The suite runs on in-memory SQLite and needs **no external services** — no
-Postgres, no S3, no OAuth provider. 263 tests complete in ~6 seconds.
+Postgres, no S3, no OAuth provider. 310 tests complete in ~7 seconds.
 
 ### Quick start
 
@@ -162,8 +190,8 @@ Postgres, no S3, no OAuth provider. 263 tests complete in ~6 seconds.
 This runs the full suite with a coverage summary:
 
 ```
-TOTAL                         2802    369    87%
-261 passed, 2 skipped in 6.33s
+TOTAL                         2871    293    90%
+308 passed, 2 skipped in 7.03s
 ```
 
 ### Options
@@ -215,6 +243,9 @@ suite on every push/PR, with the identical dummy env vars.
 - Configure SMTP for email notifications
 - Set up proper CORS origins in production
 - Use `uvicorn` behind a reverse proxy (nginx, Caddy) for production
+
+See [docs/deployment.md](docs/deployment.md) for the full environment variable
+reference and production checklist.
 
 ## License
 
