@@ -1,5 +1,7 @@
 # Testing
 
+> 繁體中文：[zh-tw/testing.md](zh-tw/testing.md)
+
 > The suite runs on in-memory SQLite with no external services — no Postgres,
 > no S3, no OAuth provider, no SMTP, no Telegram. Tests call the app in-process
 > through `httpx.ASGITransport`.

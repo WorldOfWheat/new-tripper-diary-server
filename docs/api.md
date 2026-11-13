@@ -1,5 +1,7 @@
 # API Reference
 
+> 繁體中文：[zh-tw/api.md](zh-tw/api.md)
+
 > Base path: `/api/v1`. Interactive OpenAPI docs are served at `/docs` and
 > `/openapi.json` while the server is running.
 

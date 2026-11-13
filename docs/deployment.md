@@ -1,5 +1,7 @@
 # Deployment
 
+> 繁體中文：[zh-tw/deployment.md](zh-tw/deployment.md)
+
 > Production setup, environment variables, and operational notes.
 
 ## Environment variables

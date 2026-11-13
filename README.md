@@ -154,6 +154,7 @@ tripper-diary-server/
 | [docs/api.md](docs/api.md) | Full endpoint reference, auth rules, error shape, rate limits |
 | [docs/testing.md](docs/testing.md) | Test suite layout, fixtures, `test.sh` options, CI |
 | [docs/deployment.md](docs/deployment.md) | Environment variables, Docker Compose, production checklist |
+| [docs/zh-tw/](docs/zh-tw/architecture.md) | 繁體中文（zh-TW）：[架構](docs/zh-tw/architecture.md)、[API](docs/zh-tw/api.md)、[測試](docs/zh-tw/testing.md)、[部署](docs/zh-tw/deployment.md) |
 
 ## API Endpoints
 

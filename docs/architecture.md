@@ -1,5 +1,7 @@
 # Server Architecture
 
+> 繁體中文：[zh-tw/architecture.md](zh-tw/architecture.md)
+
 > How the Tripper Diary backend is put together. See the [README](../README.md)
 > for setup and the [API reference](api.md) for endpoints.
 
