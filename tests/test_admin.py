@@ -557,13 +557,21 @@ async def test_audit_log_os_error(client: AsyncClient, admin_cookies):
         log_path = f.name
 
     try:
-        os.chmod(log_path, 0o000)
+        # Simulate a read failure instead of chmod 000: CI containers often run
+        # as root, where chmod 000 does not prevent reading.
         with patch("app.core.config.settings.ADMIN_EMAILS", "admin@example.com"):
             with patch("app.core.config.settings.AUDIT_LOG_PATH", log_path):
-                res = await client.get("/api/v1/admin/audit-log", cookies=admin_cookies)
-                assert res.status_code == 500
+                with patch(
+                    "app.api.admin.open",
+                    side_effect=PermissionError("permission denied"),
+                    create=True,
+                ):
+                    res = await client.get(
+                        "/api/v1/admin/audit-log", cookies=admin_cookies
+                    )
+                    assert res.status_code == 500
+                    assert res.json()["error"]["code"] == "internal_error"
     finally:
-        os.chmod(log_path, 0o644)
         os.unlink(log_path)
 
 

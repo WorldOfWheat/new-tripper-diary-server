@@ -81,8 +81,18 @@ jobs:
         if: always()
         run: uv run pytest --cov=app --cov-report=term-missing --cov-report=xml -q
 
-      - name: Upload coverage report
+      - name: Check artifact upload support
+        id: artifacts
         if: always()
+        run: |
+          if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload coverage report
+        if: always() && steps.artifacts.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
