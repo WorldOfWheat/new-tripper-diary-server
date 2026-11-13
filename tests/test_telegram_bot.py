@@ -254,3 +254,38 @@ async def test_send_telegram_message_exception(client: AsyncClient):
             mock_client.return_value.__aenter__.side_effect = Exception("Network error")
             # Should not raise
             await _send_telegram_message("12345", "test")
+
+
+@pytest.mark.asyncio
+async def test_webhook_rejects_wrong_secret(client: AsyncClient):
+    """A configured webhook secret must match the Telegram header."""
+    payload = {
+        "update_id": 1,
+        "message": {"message_id": 1, "chat": {"id": 12345, "type": "private"}},
+    }
+    with patch("app.core.config.settings.TELEGRAM_WEBHOOK_SECRET", "s3cret"):
+        res = await client.post(
+            WEBHOOK_URL,
+            json=payload,
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+        )
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "forbidden"
+
+
+@pytest.mark.asyncio
+async def test_webhook_accepts_matching_secret(client: AsyncClient):
+    """A matching webhook secret lets the update through."""
+    payload = {
+        "update_id": 1,
+        "message": {"message_id": 1, "chat": {"id": 12345, "type": "private"}},
+    }
+    with patch("app.core.config.settings.TELEGRAM_WEBHOOK_SECRET", "s3cret"):
+        with patch("app.core.config.settings.TELEGRAM_BOT_TOKEN", ""):
+            res = await client.post(
+                WEBHOOK_URL,
+                json=payload,
+                headers={"X-Telegram-Bot-Api-Secret-Token": "s3cret"},
+            )
+            assert res.status_code == 200
+            assert res.json() == {"ok": True}

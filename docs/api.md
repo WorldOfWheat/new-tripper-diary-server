@@ -20,15 +20,59 @@
 
 ### Errors
 
-All errors use one envelope:
+Every error uses one envelope:
 
 ```json
 { "error": { "code": "rate_limit_exceeded", "message": "Too many requests. Please try again later." } }
 ```
 
-Validation failures return HTTP 422 with `code: "validation_error"` and a
-human-readable `message` (Pydantic prefixes stripped). Rate limiting returns
-HTTP 429.
+Handlers that raise a plain message are normalised to this shape, with a
+status-derived code. Validation failures return HTTP 422 with
+`code: "validation_error"` and a human-readable `message` (Pydantic prefixes
+stripped).
+
+| `code` | Typical status | Meaning |
+| ------ | -------------- | ------- |
+| `validation_error` | 422 | Request body/query failed validation |
+| `bad_request` | 400 | Invalid cursor or otherwise malformed request |
+| `unauthorized` | 401 | Missing or invalid access token |
+| `invalid_token` | 401 | Token cannot be decoded or user no longer exists |
+| `token_expired` | 401 | Access token expired; refresh or sign in again |
+| `token_revoked` | 401 | Refresh token was revoked (logout/rotation) |
+| `forbidden` | 403 | Authenticated but not allowed (admin or ownership check) |
+| `not_found` | 404 | Resource does not exist or is not visible to the caller |
+| `invalid_oauth_state` | 403 | OAuth state missing/expired/mismatched |
+| `registration_disabled` | 403 | New-user registration is disabled |
+| `master_key_not_setup` | 404 | Master-key verifier missing for the account |
+| `crypto_identity_not_found` | 404 | No crypto identity uploaded yet |
+| `telegram_not_linked` | 404 | Telegram account is not linked |
+| `rate_limit_exceeded` | 429 | Per-IP/path limit exceeded |
+| `service_unavailable` | 503 | Integration (e.g. Telegram) not configured |
+| `internal_error` | 500 | Unexpected server error (details are logged, not returned) |
+| `http_error` | other 4xx/5xx | Fallback for a plain HTTPException without a mapped status |
+
+### Pagination and limits
+
+`GET /entries` uses opaque cursor pagination. Pass the previous response's
+`next_cursor` as `cursor`; `null` means the end of the list. Do not parse or
+construct cursors yourself. Other list endpoints accept `limit` and return up
+to that many rows; their `next_cursor` field is currently always `null` and
+does not provide stable pagination.
+
+| Endpoint | Default `limit` | Maximum |
+| -------- | --------------- | ------- |
+| `GET /entries` (cursor) | 20 | 200 |
+| `GET /entries/public` | 50 | 200 |
+| `GET /entries/friends` | 50 | 200 |
+| `GET /shares/incoming` | 20 | 200 |
+| `GET /friends/requests/incoming` | 20 | 200 |
+| `GET /friends/requests/{id}/handshake-messages` | 50 | 200 |
+
+`GET /entries` also accepts `from`, `to`, `starred`, and `sort`
+(`occurred_on_desc` by default). `occurred_on` is a date without a time or
+timezone; `created_at`/`updated_at` are UTC ISO-8601 timestamps. The API does
+not impose explicit maximum lengths on titles or ciphertext fields — set
+body-size limits at the reverse proxy.
 
 ### Cipher envelopes
 
@@ -57,7 +101,7 @@ Sliding window, per client IP **and** path prefix (1-minute windows):
 | `/auth/logout` | 30 |
 | `/me/master-key/challenge` | 30 |
 | `/me/master-key/verify` | 20 |
-| `/me/master-key/change` | 10 |
+| `/me/re-key` | 10 |
 | `/me/telegram`, `/me` | 20 / 60 |
 | `/telegram` (webhook) | 300 |
 | `/admin` | 30 |
@@ -216,13 +260,14 @@ Requires an authenticated user whose email is in `ADMIN_EMAILS`.
 
 Admin actions are recorded in the append-only audit log (newline-delimited JSON
 with an HMAC chain; `AUDIT_LOG_PATH` or stderr) and can trigger email/Telegram
-notifications.
+notifications. When `TELEGRAM_WEBHOOK_SECRET` is set,
+`POST /admin/telegram/set-webhook` registers it as Telegram's `secret_token`.
 
 ## Telegram — `/telegram`
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
-| POST | `/telegram/webhook` | public | Telegram update receiver. Handles `/link <code>`. Returns `{"ok": true}` when the bot is unconfigured |
+| POST | `/telegram/webhook` | public | Telegram update receiver. Handles `/link <code>`. When `TELEGRAM_WEBHOOK_SECRET` is set, requires `X-Telegram-Bot-Api-Secret-Token` (403 otherwise). Returns `{"ok": true}` when the bot is unconfigured |
 
 ## Testing — `/testing`
 

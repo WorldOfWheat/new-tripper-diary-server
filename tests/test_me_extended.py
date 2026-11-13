@@ -349,7 +349,7 @@ async def test_change_master_key_expired_challenge(
         "/api/v1/me/re-key", json=change_payload, cookies=auth_cookies
     )
     assert res.status_code == 401
-    assert "expired" in res.json()["detail"]
+    assert "expired" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -491,7 +491,7 @@ async def test_verify_master_key_expired_challenge(
         cookies=auth_cookies,
     )
     assert res.status_code == 401
-    assert "expired" in res.json()["detail"]
+    assert "expired" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio

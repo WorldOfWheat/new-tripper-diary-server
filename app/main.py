@@ -71,9 +71,11 @@ async def lifespan(app: FastAPI):
     # Run startup self-checks
     await perform_startup_checks(COMMIT_HASH)
 
-    # Create all tables on startup (development only — use alembic in production)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # Create all tables on startup as a development convenience. Production
+    # deployments must use Alembic so every schema change is reviewed.
+    if not settings.is_production:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
 
     # Start background cleanup task
     cleanup_task = asyncio.create_task(run_periodic_cleanup(engine))

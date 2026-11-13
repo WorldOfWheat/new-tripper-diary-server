@@ -27,6 +27,9 @@ export S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID:-ci-dummy-key}"
 export S3_SECRET_ACCESS_KEY="${S3_SECRET_ACCESS_KEY:-ci-dummy-secret}"
 export TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-123456:ci-dummy-token}"
 export TELEGRAM_BOT_USERNAME="${TELEGRAM_BOT_USERNAME:-ci_test_bot}"
+# Tests must never write the operator audit log. An empty env var overrides a
+# real AUDIT_LOG_PATH from .env, so audit assertions use stderr instead.
+export AUDIT_LOG_PATH="${AUDIT_LOG_PATH:-}"
 
 # ── Parse our own flags, forward everything else to pytest ────────────────
 COV_ARGS=(--cov=app --cov-report=term-missing)

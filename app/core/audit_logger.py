@@ -57,7 +57,14 @@ def _get_logger() -> logging.Logger:
 
 
 def _get_hmac_key() -> bytes:
-    """Derive an HMAC key from SECRET_KEY for signing audit entries."""
+    """Return the HMAC key used to sign audit entries.
+
+    A dedicated ``AUDIT_HMAC_KEY`` is preferred so that rotating ``SECRET_KEY``
+    does not invalidate the existing hash chain. When it is not configured we
+    fall back to a key derived from ``SECRET_KEY`` for backward compatibility.
+    """
+    if settings.AUDIT_HMAC_KEY:
+        return settings.AUDIT_HMAC_KEY.encode("utf-8")
     return hmac.digest(
         settings.SECRET_KEY.encode("utf-8"),
         b"audit-log-hmac-v1",

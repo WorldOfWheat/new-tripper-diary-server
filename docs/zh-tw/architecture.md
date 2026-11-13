@@ -47,7 +47,8 @@ client ─▶ CORS ─▶ SecurityHeaders ─▶ RateLimit ─▶ RequestLog ─
 ```
 
 `RequestValidationError` 會從 FastAPI 預設的 422 列表格式轉成上述信封，並移除
-Pydantic 的 `"Value error, "` 前綴。
+Pydantic 的 `"Value error, "` 前綴。只帶字串的 `HTTPException` detail 會以 HTTP
+狀態衍生的 code 包裝；明確拋出 `{"error": {...}}` 的 handler 則保留其 code。
 
 ## 應用程式生命週期
 
@@ -55,14 +56,15 @@ Pydantic 的 `"Value error, "` 前綴。
 
 1. `perform_startup_checks()` — 記錄 commit hash，以及哪些整合（OAuth provider、
    S3、SMTP、Telegram、Keycloak）已設定。
-2. `Base.metadata.create_all` — 開發時的便利措施。**正式環境使用 Alembic**，
-   Docker 指令會在 uvicorn 前先執行 `alembic upgrade head`。
+2. `Base.metadata.create_all` — 僅供開發使用；`ENV=production` 時會跳過。
+   **正式環境使用 Alembic**，Docker 指令會在 uvicorn 前先執行
+   `alembic upgrade head`。
 3. 以背景 asyncio task 啟動 `run_periodic_cleanup()`（每小時）。
 4. 關閉時取消 cleanup task。
 
 Cleanup task 會刪除過期的 `master_key_challenges`、過期/已撤銷的
 `refresh_tokens`、過期的 `telegram_link_codes`，把 `login_records` 每人精簡到最近
-200 筆，並移除已領取超過 7 天的 prekey。
+200 筆，並移除上傳超過 7 天的已領取 prekey。
 
 ## 分層
 
@@ -79,6 +81,24 @@ Cleanup task 會刪除過期的 `master_key_challenges`、過期/已撤銷的
 | `scripts/` | 種子/工具腳本 |
 
 ## 資料模型
+
+核心關聯（簡化；加密 payload 物件透過 `entries` 上明文的 object id 連結）：
+
+```mermaid
+erDiagram
+    users ||--o{ oauth_accounts : "連結"
+    users ||--o{ passkey_credentials : "擁有"
+    users ||--o{ refresh_tokens : "簽發"
+    users ||--o{ login_records : "產生"
+    users ||--o{ crypto_identities : "發布"
+    users ||--o{ prekeys : "上傳"
+    users ||--o{ friend_secrets : "包裝"
+    users ||--o{ entries : "擁有"
+    users ||--o{ friend_requests : "收送"
+    users ||--o{ friendships : "參與"
+    entries ||--o{ shares : "分享為"
+    friend_requests ||--o{ handshake_messages : "轉送"
+```
 
 ### 帳號與認證
 

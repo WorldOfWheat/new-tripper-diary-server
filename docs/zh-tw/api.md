@@ -25,8 +25,49 @@
 { "error": { "code": "rate_limit_exceeded", "message": "Too many requests. Please try again later." } }
 ```
 
+只帶字串的 `HTTPException` 會自動正規化為此形狀，code 由 HTTP 狀態衍生。
 驗證失敗回傳 HTTP 422，`code: "validation_error"`，並附上人類可讀的 `message`
-（已移除 Pydantic 前綴）。限流回傳 HTTP 429。
+（已移除 Pydantic 前綴）。
+
+| `code` | 常見狀態 | 意義 |
+| ------ | -------- | ---- |
+| `validation_error` | 422 | 請求 body/query 驗證失敗 |
+| `bad_request` | 400 | cursor 格式錯誤或其他 malformed 請求 |
+| `unauthorized` | 401 | 缺少或無效的 access token |
+| `invalid_token` | 401 | token 無法解碼，或使用者已不存在 |
+| `token_expired` | 401 | access token 過期，需 refresh 或重新登入 |
+| `token_revoked` | 401 | refresh token 已撤銷（登出/輪替） |
+| `forbidden` | 403 | 已認證但無權限（admin 或 ownership） |
+| `not_found` | 404 | 資源不存在或呼叫者不可見 |
+| `invalid_oauth_state` | 403 | OAuth state 缺少/過期/不符 |
+| `registration_disabled` | 403 | 已停用新使用者註冊 |
+| `master_key_not_setup` | 404 | 帳號尚未建立 Master Key verifier |
+| `crypto_identity_not_found` | 404 | 尚未上傳密碼身分 |
+| `telegram_not_linked` | 404 | Telegram 帳號尚未連結 |
+| `rate_limit_exceeded` | 429 | 超過 IP/路徑限流 |
+| `service_unavailable` | 503 | 整合服務（如 Telegram）未設定 |
+| `internal_error` | 500 | 未預期的伺服器錯誤（細節只寫入日誌） |
+| `http_error` | 其他 4xx/5xx | 未對應狀態的 HTTPException 備援 code |
+
+### 分頁與上限
+
+`GET /entries` 使用不透明 cursor 分頁：把上一回應的 `next_cursor` 作為
+`cursor` 傳入；`null` 表示已到結尾。請勿自行解析或建構 cursor。其他列表端點
+接受 `limit`，最多回傳該數量；其 `next_cursor` 目前固定為 `null`，不提供穩定分頁。
+
+| 端點 | 預設 `limit` | 上限 |
+| ---- | ------------ | ---- |
+| `GET /entries`（cursor） | 20 | 200 |
+| `GET /entries/public` | 50 | 200 |
+| `GET /entries/friends` | 50 | 200 |
+| `GET /shares/incoming` | 20 | 200 |
+| `GET /friends/requests/incoming` | 20 | 200 |
+| `GET /friends/requests/{id}/handshake-messages` | 50 | 200 |
+
+`GET /entries` 也接受 `from`、`to`、`starred`、`sort`（預設
+`occurred_on_desc`）。`occurred_on` 是不含時間與時區的日期；
+`created_at`/`updated_at` 是 UTC ISO-8601 時間。API 對 title 或密文字段沒有
+明確長度上限——請在反向代理設定 body 大小限制。
 
 ### 密文信封
 
@@ -55,7 +96,7 @@
 | `/auth/logout` | 30 |
 | `/me/master-key/challenge` | 30 |
 | `/me/master-key/verify` | 20 |
-| `/me/master-key/change` | 10 |
+| `/me/re-key` | 10 |
 | `/me/telegram`、`/me` | 20 / 60 |
 | `/telegram`（webhook） | 300 |
 | `/admin` | 30 |
@@ -210,13 +251,15 @@ Handshake 訊息包含 `sender_ephemeral_public_key_b64`、`recipient_prekey_id`
 | POST | `/admin/s3-orphans/cleanup` | 從 S3 與 DB 刪除偵測到的孤兒物件 |
 
 管理操作會寫入只追加的審計日誌（newline-delimited JSON 搭配 HMAC chain；
-`AUDIT_LOG_PATH` 或 stderr），並可觸發 email/Telegram 通知。
+`AUDIT_LOG_PATH` 或 stderr），並可觸發 email/Telegram 通知。設定
+`TELEGRAM_WEBHOOK_SECRET` 時，`POST /admin/telegram/set-webhook` 會將其註冊為
+Telegram 的 `secret_token`。
 
 ## Telegram — `/telegram`
 
 | Method | Path | Auth | 說明 |
 | ------ | ---- | ---- | ---- |
-| POST | `/telegram/webhook` | 公開 | 接收 Telegram update，處理 `/link <code>`。bot 未設定時回傳 `{"ok": true}` |
+| POST | `/telegram/webhook` | 公開 | 接收 Telegram update，處理 `/link <code>`。設定 `TELEGRAM_WEBHOOK_SECRET` 時必須帶 `X-Telegram-Bot-Api-Secret-Token`（否則 403）。bot 未設定時回傳 `{"ok": true}` |
 
 ## 測試 — `/testing`
 

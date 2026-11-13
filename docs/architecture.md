@@ -48,7 +48,9 @@ Global exception handlers normalise every error into the same envelope:
 ```
 
 `RequestValidationError` is converted from FastAPI's default 422 list shape into
-this envelope, stripping Pydantic's `"Value error, "` prefixes.
+this envelope, stripping Pydantic's `"Value error, "` prefixes. Plain-string
+`HTTPException` details are wrapped with a status-derived code; domain handlers
+that raise an explicit `{"error": {...}}` dict keep their code.
 
 ## Application lifespan
 
@@ -56,14 +58,16 @@ this envelope, stripping Pydantic's `"Value error, "` prefixes.
 
 1. `perform_startup_checks()` — logs commit hash and which integrations
    (OAuth providers, S3, SMTP, Telegram, Keycloak) are configured.
-2. `Base.metadata.create_all` — convenience for development. **Production uses
-   Alembic**, and the Docker command runs `alembic upgrade head` before uvicorn.
+2. `Base.metadata.create_all` — development convenience only. It is skipped
+   when `ENV=production`; production schema changes go through **Alembic**, and
+   the Docker command runs `alembic upgrade head` before uvicorn.
 3. Starts `run_periodic_cleanup()` as a background asyncio task (hourly).
 4. On shutdown, cancels the cleanup task.
 
 The cleanup task deletes expired `master_key_challenges`, expired/revoked
 `refresh_tokens`, expired `telegram_link_codes`, trims `login_records` to the
-most recent 200 per user, and drops claimed prekeys older than 7 days.
+most recent 200 per user, and drops claimed prekeys uploaded more than 7 days
+ago.
 
 ## Layers
 
@@ -80,6 +84,25 @@ most recent 200 per user, and drops claimed prekeys older than 7 days.
 | `scripts/` | Seed/utility scripts |
 
 ## Data model
+
+Core relationships (simplified; encrypted payload objects are linked by the
+plaintext object ids stored on `entries`):
+
+```mermaid
+erDiagram
+    users ||--o{ oauth_accounts : "links"
+    users ||--o{ passkey_credentials : "owns"
+    users ||--o{ refresh_tokens : "issues"
+    users ||--o{ login_records : "produces"
+    users ||--o{ crypto_identities : "publishes"
+    users ||--o{ prekeys : "uploads"
+    users ||--o{ friend_secrets : "wraps"
+    users ||--o{ entries : "owns"
+    users ||--o{ friend_requests : "sends/receives"
+    users ||--o{ friendships : "participates"
+    entries ||--o{ shares : "shared as"
+    friend_requests ||--o{ handshake_messages : "relays"
+```
 
 ### Accounts & authentication
 

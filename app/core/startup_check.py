@@ -155,6 +155,12 @@ async def perform_startup_checks(commit_hash: str) -> None:
 
     telegram_ok = bool(settings.TELEGRAM_BOT_TOKEN)
     _print_item("Telegram bot", _check(telegram_ok), "login notifications + bot")
+    if telegram_ok:
+        _print_item(
+            "Telegram webhook secret",
+            _pass("✓") if settings.TELEGRAM_WEBHOOK_SECRET else _warn("⚠"),
+            "set TELEGRAM_WEBHOOK_SECRET in production",
+        )
 
     passkey_rp_id = settings.PASSKEY_RP_ID
     passkey_rp_origin = settings.PASSKEY_RP_ORIGIN
@@ -176,6 +182,17 @@ async def perform_startup_checks(commit_hash: str) -> None:
     secret_key_len = len(settings.SECRET_KEY) if settings.SECRET_KEY else 0
     key_status = _pass("✓") if secret_key_len >= 32 else _fail("✗")
     _print_item("SECRET_KEY length", key_status, f"{secret_key_len} chars (min 32)")
+
+    audit_key_source = "dedicated AUDIT_HMAC_KEY" if settings.AUDIT_HMAC_KEY else "derived from SECRET_KEY"
+    audit_key_status = _pass("✓") if settings.AUDIT_HMAC_KEY else _warn("⚠")
+    _print_item("Audit HMAC key", audit_key_status, audit_key_source)
+
+    if settings.is_production and not settings.AUDIT_HMAC_KEY:
+        print(
+            f"  {_YELLOW}⚠  AUDIT_HMAC_KEY is unset in production; rotating "
+            f"SECRET_KEY will invalidate existing audit entries.{_RESET}",
+            file=sys.stderr,
+        )
 
     # ── CORS ────────────────────────────────────────────────────────────
     _print_section("CORS")

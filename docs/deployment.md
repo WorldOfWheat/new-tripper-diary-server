@@ -69,6 +69,7 @@ offered when discovery succeeds.
 | `SMTP_FROM_ADDRESS` | `""` | |
 | `TELEGRAM_BOT_TOKEN` | `""` | Empty disables Telegram and `/me/telegram/request-link` |
 | `TELEGRAM_BOT_USERNAME` | `""` | Without `@` |
+| `TELEGRAM_WEBHOOK_SECRET` | `""` | Recommended. Telegram sends this in `X-Telegram-Bot-Api-Secret-Token`; unset disables the check |
 
 Notification templates are localised (`en`, `zh-TW`) using each user's
 `users.locale`.
@@ -79,6 +80,7 @@ Notification templates are localised (`en`, `zh-TW`) using each user's
 | -------- | ------- | ----- |
 | `ADMIN_EMAILS` | `""` | Comma-separated list of admin account emails |
 | `AUDIT_LOG_PATH` | `""` | Newline-delimited JSON; empty → stderr. The log is HMAC-chained |
+| `AUDIT_HMAC_KEY` | `""` | Dedicated audit HMAC key. Keep it stable across `SECRET_KEY` rotations; empty falls back to a key derived from `SECRET_KEY` |
 
 ## Docker Compose (full stack)
 
@@ -88,6 +90,11 @@ From the repository root (`FUCK/`):
 docker compose up -d
 ```
 
+> **SQLite vs Alembic:** the Alembic chain targets PostgreSQL. The default
+> SQLite development database relies on the non-production startup
+> `create_all`; do not run `alembic upgrade head` against SQLite. Production
+> must use PostgreSQL and run the migrations.
+
 Services started: `postgres` (17), `minio` (+ `minio-init` bucket creation),
 `server`, `web`. The server container runs `alembic upgrade head` before
 uvicorn. Ports: server `8000`, web `3000`, Postgres `5432`, MinIO `9000/9001`.
@@ -96,25 +103,58 @@ The compose file uses development credentials. Replace every secret
 (`POSTGRES_PASSWORD`, `SECRET_KEY`, `S3_*`, OAuth client secrets) before
 exposing the stack.
 
+## Integration setup
+
+### OAuth providers
+
+Create an OAuth application in each provider's console and use the web app's
+`/auth/login` URL as the redirect URI:
+
+| Provider | Redirect URI | Notes |
+| -------- | ------------ | ----- |
+| Google | `https://diary.example.com/auth/login` | Web application client |
+| GitHub | `https://diary.example.com/auth/login` | OAuth App callback |
+| Keycloak | `https://diary.example.com/auth/login` | OIDC client; issuer must expose `/.well-known/openid-configuration` |
+
+Set the matching `*_CLIENT_ID`, `*_CLIENT_SECRET`, and `*_REDIRECT_URI` values.
+The provider list endpoint only offers providers that are fully configured.
+
+### Telegram bot
+
+1. Create a bot with BotFather and copy its token.
+2. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_BOT_USERNAME` (without `@`).
+3. Optionally set `TELEGRAM_WEBHOOK_SECRET` to a random value.
+4. Deploy, sign in as an admin, and call `POST /admin/telegram/set-webhook`
+   with the public `https://.../api/v1/telegram/webhook` URL.
+5. Send `/link <code>` from the target Telegram account and confirm the
+   webhook receives updates (with the secret header when configured).
+
 ## Production checklist
 
 - [ ] `DATABASE_URL` uses PostgreSQL (`postgresql+asyncpg://`), not SQLite.
 - [ ] `SECRET_KEY` is a fresh ≥32-character random value.
-- [ ] `ENV` is `production` (or unset); it must **not** be `test`.
+- [ ] `ENV` is explicitly `production`; it must **not** be `test` or unset. Production
+      skips the startup `create_all`, so `alembic upgrade head` must run.
 - [ ] `CORS_ORIGINS` lists only your real frontend origins (HTTPS).
 - [ ] TLS terminates at a reverse proxy (nginx/Caddy) and `Strict-Transport-Security` is served.
 - [ ] `PASSKEY_RP_ID` / `PASSKEY_RP_ORIGIN` match the public domain and scheme.
 - [ ] S3 bucket access is private except for presigned URLs; `minio-init`'s
       `mc anonymous set public` is for local dev only.
+- [ ] S3 bucket **CORS** allows `PUT`/`GET` from the web origin (required for
+      browser presigned uploads/downloads). See [operations.md](operations.md#s3-bucket-cors).
 - [ ] Run `alembic upgrade head` as part of deploy (the compose command does).
 - [ ] `REGISTRATION_ENABLED=false` if the instance is invite-only.
 - [ ] SMTP and/or Telegram configured if login notifications are desired.
+- [ ] `TELEGRAM_WEBHOOK_SECRET` set and registered with `setWebhook` (the admin
+      endpoint sends it automatically when configured).
 - [ ] `ADMIN_EMAILS` set to real admin accounts.
 - [ ] `AUDIT_LOG_PATH` points at persistent storage, or ship stderr to your log
-      collector.
+      collector. Set a stable `AUDIT_HMAC_KEY`.
 - [ ] Reverse proxy forwards `X-Forwarded-For` (used for rate limiting and login
       records) and sets sane body-size limits.
-- [ ] Back up Postgres. Encrypted payloads are in S3 — back up the bucket too.
+- [ ] Back up Postgres and the S3 bucket together. See the
+      [backup and restore runbook](operations.md#backup-and-restore).
+- [ ] Read the [0.1.0 → 1.0.0 upgrade guide](upgrading.md) before deploying.
 
 ## Operational notes
 
@@ -128,8 +168,8 @@ in front if you need global enforcement.
 
 An hourly task deletes expired challenges, expired/revoked refresh tokens,
 expired Telegram link codes, trims login history to 200 rows per user, and drops
-claimed prekeys older than 7 days. It runs inside the app process — with
-multiple replicas each runs its own (the statements are idempotent).
+claimed prekeys uploaded more than 7 days ago. It runs inside the app process —
+with multiple replicas each runs its own (the statements are idempotent).
 
 ### Health check
 
@@ -143,3 +183,12 @@ The API sets HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
 a restrictive CSP, `Referrer-Policy`, `Permissions-Policy`,
 `Cross-Origin-Resource-Policy: same-origin`, and
 `Cache-Control: no-store, no-cache, must-revalidate`.
+
+### Audit log key rotation
+
+Audit entries are chained with SHA-256 and signed with HMAC-SHA256. Set a
+dedicated `AUDIT_HMAC_KEY` and keep it stable: rotating `SECRET_KEY` while the
+fallback key is in use makes older entries fail verification. To rotate
+`AUDIT_HMAC_KEY` itself, archive and verify the existing log first, then start a
+new log file with the new key. See
+[operations.md](operations.md#rotating-secrets-and-keys).

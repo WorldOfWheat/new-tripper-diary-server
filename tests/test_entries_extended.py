@@ -351,7 +351,7 @@ async def test_list_entries_invalid_cursor(
         "/api/v1/entries?cursor=invalid-cursor", cookies=auth_cookies
     )
     assert res.status_code == 400
-    assert "Invalid cursor" in res.json()["detail"]
+    assert "Invalid cursor" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -702,7 +702,7 @@ async def test_get_entry_share_key_own_entry(
         cookies=auth_cookies,
     )
     assert res.status_code == 400
-    assert "Use your master key" in res.json()["detail"]
+    assert "Use your master key" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio

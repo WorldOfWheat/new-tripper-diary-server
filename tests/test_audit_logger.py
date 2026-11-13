@@ -23,7 +23,7 @@ def _make_log_line(payload: str, key: bytes | None = None) -> str:
 # ── _get_logger (lines 47, 49) ─────────────────────────────────────────
 
 
-def test_get_logger_with_path():
+def test_get_logger_with_path(tmp_path):
     """_get_logger with AUDIT_LOG_PATH set uses FileHandler (line 47)."""
     # Reset module state
     import app.core.audit_logger as al
@@ -31,7 +31,8 @@ def test_get_logger_with_path():
     al._logger = None
     al._last_hash = None
 
-    with patch("app.core.config.settings.AUDIT_LOG_PATH", "/tmp/test-audit.log"):
+    log_path = tmp_path / "test-audit.log"
+    with patch("app.core.config.settings.AUDIT_LOG_PATH", str(log_path)):
         logger = al._get_logger()
         assert logger is not None
         assert any(isinstance(h, logging.FileHandler) for h in logger.handlers)

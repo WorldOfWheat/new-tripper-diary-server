@@ -721,11 +721,14 @@ async def set_telegram_webhook(
         )
 
     url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/setWebhook"
+    webhook_payload: dict[str, str] = {"url": request.url}
+    if settings.TELEGRAM_WEBHOOK_SECRET:
+        webhook_payload["secret_token"] = settings.TELEGRAM_WEBHOOK_SECRET
     try:
         async with httpx.AsyncClient() as client:
             resp = await client.post(
                 url,
-                json={"url": request.url},
+                json=webhook_payload,
                 timeout=10,
             )
             data = resp.json()

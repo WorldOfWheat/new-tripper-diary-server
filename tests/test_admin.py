@@ -145,7 +145,7 @@ async def test_delete_self_not_allowed(client: AsyncClient, admin_cookies, admin
             f"/api/v1/admin/users/{admin_user.id}", cookies=admin_cookies
         )
         assert res.status_code == 400
-        assert "Cannot delete your own account" in res.json()["detail"]
+        assert "Cannot delete your own account" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -164,7 +164,7 @@ async def test_delete_another_admin_not_allowed(
             f"/api/v1/admin/users/{other_admin.id}", cookies=admin_cookies
         )
         assert res.status_code == 403
-        assert "Cannot delete another admin" in res.json()["detail"]
+        assert "Cannot delete another admin" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio

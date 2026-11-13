@@ -38,6 +38,7 @@
 | `S3_SECRET_ACCESS_KEY` | 同上 |
 | `TELEGRAM_BOT_TOKEN` | 未設定時 `/me/telegram/request-link` 回 503 |
 | `TELEGRAM_BOT_USERNAME` | 同上 |
+| `AUDIT_LOG_PATH` | 設為空以覆蓋 `.env`，避免測試寫入正式審計日誌 |
 
 ## 檔案佈局
 
@@ -83,6 +84,9 @@ uv run pytest --cov=app --cov-report=term-missing
 ## CI
 
 `.github/workflows/tests.yml` 在每次 push/PR 以相同的假環境變數執行同一套測試。
+另一個 `migrations` job 會啟動 PostgreSQL 17 service，執行
+`alembic upgrade head` 與 `alembic current`，驗證正式環境 migration 路徑。
+`release.yml` 會在版本 tag 上先跑測試，再建立 GitHub release。
 
 ## 新增測試
 

@@ -12,6 +12,36 @@ from fastapi.responses import JSONResponse
 
 logger = logging.getLogger("request")
 
+_STATUS_ERROR_CODES = {
+    400: "bad_request",
+    401: "unauthorized",
+    403: "forbidden",
+    404: "not_found",
+    409: "conflict",
+    422: "validation_error",
+    429: "rate_limit_exceeded",
+    503: "service_unavailable",
+}
+
+
+def _error_envelope(status_code: int, detail: object) -> dict:
+    """Normalise an HTTPException detail into the standard error envelope.
+
+    Handlers may raise either a ready-made envelope
+    ``{"error": {"code", "message"}}`` or a plain string message. Dict details
+    are passed through so domain-specific codes survive; strings are wrapped
+    with a status-derived code. This keeps every API error in one shape.
+    """
+    if isinstance(detail, dict):
+        return detail
+    message = str(detail) if detail is not None else "Request failed."
+    return {
+        "error": {
+            "code": _STATUS_ERROR_CODES.get(status_code, "http_error"),
+            "message": message,
+        }
+    }
+
 
 def _format_validation_message(exc: RequestValidationError) -> str:
     """Build a human-readable message from a RequestValidationError.
@@ -79,7 +109,6 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
         detail_str = str(detail.get("error", {}).get("message", detail))
     else:
         detail_str = str(detail)
-
     if status_code >= 500:
         logger.error(
             "%s %s -> %d: %s",
@@ -107,7 +136,7 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
 
     return JSONResponse(
         status_code=status_code,
-        content=exc.detail if isinstance(exc.detail, dict) else {"detail": exc.detail},
+        content=_error_envelope(status_code, exc.detail),
         headers=getattr(exc, "headers", None),
     )
 

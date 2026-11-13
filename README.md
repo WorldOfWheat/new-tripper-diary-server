@@ -12,7 +12,7 @@ The server stores **only encrypted data** — it never has access to plaintext d
 | ORM          | [SQLAlchemy 2.0](https://www.sqlalchemy.org/) (async)      |
 | Migrations   | [Alembic](https://alembic.sqlalchemy.org/)                 |
 | Database     | PostgreSQL (production) / SQLite (development)             |
-| Auth         | OAuth 2.0 (Google, GitHub), JWT, WebAuthn / Passkey        |
+| Auth         | OAuth 2.0 (Google, GitHub, Keycloak), JWT, WebAuthn / Passkey |
 | Object Store | S3-compatible (MinIO for local dev, AWS S3 for production) |
 | Encryption   | Argon2id, Ed25519, X25519, NaCl secretbox                  |
 
@@ -66,9 +66,21 @@ DATABASE_URL=sqlite+aiosqlite:///./data.db
 SECRET_KEY=change-me-to-a-long-random-string
 CORS_ORIGINS=http://localhost:3000
 REGISTRATION_ENABLED=true
+S3_BUCKET_NAME=tripper-diary
+S3_ENDPOINT_URL=http://localhost:9000
+S3_REGION_NAME=us-east-1
+S3_ACCESS_KEY_ID=minioadmin
+S3_SECRET_ACCESS_KEY=minioadmin
 ```
 
-### 3. Run database migrations
+`S3_BUCKET_NAME` is required even when you are not uploading yet; the dummy
+values above match the Compose MinIO service.
+
+### 3. Run database migrations (PostgreSQL only)
+
+The Alembic migration chain targets PostgreSQL. With the default SQLite
+development database, skip this step: non-production startup creates the tables
+with `Base.metadata.create_all`. When `DATABASE_URL` points at PostgreSQL, run:
 
 ```bash
 alembic upgrade head
@@ -97,9 +109,12 @@ This starts:
 | ------------- | ----------------------------- |
 | Server        | http://localhost:8000         |
 | Web           | http://localhost:3000         |
-| PostgreSQL    | localhost:5432                |
+| PostgreSQL    | `postgres:5432` (Compose network only) |
 | MinIO S3      | http://localhost:9000 (API)   |
 | MinIO Console | http://localhost:9001 (admin) |
+
+> The Compose file does not publish PostgreSQL on the host. Connect with
+> `docker compose exec postgres psql -U tripper -d tripper_diary`.
 
 ## Project Structure
 
@@ -151,10 +166,14 @@ tripper-diary-server/
 | Document | Contents |
 | -------- | -------- |
 | [docs/architecture.md](docs/architecture.md) | Components, request life cycle, middleware order, data model, encryption model |
-| [docs/api.md](docs/api.md) | Full endpoint reference, auth rules, error shape, rate limits |
+| [docs/api.md](docs/api.md) | Full endpoint reference, auth rules, error shape/codes, pagination, rate limits |
 | [docs/testing.md](docs/testing.md) | Test suite layout, fixtures, `test.sh` options, CI |
 | [docs/deployment.md](docs/deployment.md) | Environment variables, Docker Compose, production checklist |
-| [docs/zh-tw/](docs/zh-tw/architecture.md) | 繁體中文（zh-TW）：[架構](docs/zh-tw/architecture.md)、[API](docs/zh-tw/api.md)、[測試](docs/zh-tw/testing.md)、[部署](docs/zh-tw/deployment.md) |
+| [docs/operations.md](docs/operations.md) | S3 CORS, backup/restore, key rotation, monitoring, data lifecycle |
+| [docs/upgrading.md](docs/upgrading.md) | 0.1.0 → 1.0.0 upgrade and rollback |
+| [SECURITY.md](SECURITY.md) | Vulnerability reporting and security boundaries |
+| [CHANGELOG.md](CHANGELOG.md) | Release history and known issues |
+| [docs/zh-tw/](docs/zh-tw/architecture.md) | 繁體中文（zh-TW）：[架構](docs/zh-tw/architecture.md)、[API](docs/zh-tw/api.md)、[測試](docs/zh-tw/testing.md)、[部署](docs/zh-tw/deployment.md)、[維運](docs/zh-tw/operations.md)、[升級](docs/zh-tw/upgrading.md) |
 
 ## API Endpoints
 
@@ -180,7 +199,8 @@ See [docs/api.md](docs/api.md) for the complete endpoint reference.
 ## Testing
 
 The suite runs on in-memory SQLite and needs **no external services** — no
-Postgres, no S3, no OAuth provider. 310 tests complete in ~7 seconds.
+Postgres, no S3, no OAuth provider. The suite completes in under 10 seconds
+(312 tests at 1.0.0).
 
 ### Quick start
 
@@ -191,8 +211,7 @@ Postgres, no S3, no OAuth provider. 310 tests complete in ~7 seconds.
 This runs the full suite with a coverage summary:
 
 ```
-TOTAL                         2871    293    90%
-308 passed, 2 skipped in 7.03s
+310 passed, 2 skipped in ~8s
 ```
 
 ### Options
@@ -222,6 +241,7 @@ with no `.env` file. Each is applied only when not already set, so a real
 | `S3_SECRET_ACCESS_KEY`  | ″                                                      |
 | `TELEGRAM_BOT_TOKEN`    | `/me/telegram/request-link` returns 503 without it     |
 | `TELEGRAM_BOT_USERNAME` | ″                                                      |
+| `AUDIT_LOG_PATH`        | Empty overrides `.env` so tests never write the operator audit log |
 
 ### Running pytest directly
 
@@ -238,16 +258,30 @@ suite on every push/PR, with the identical dummy env vars.
 ## Production Considerations
 
 - Use **PostgreSQL** (not SQLite) — configure `DATABASE_URL` with `postgresql+asyncpg://`
+- Set `ENV=production`; this disables startup `create_all` so Alembic is the only schema path
 - Set a strong `SECRET_KEY` (≥32 random characters)
-- Configure S3 credentials for object storage
+- Set a dedicated, stable `AUDIT_HMAC_KEY` so audit logs survive `SECRET_KEY` rotation
+- Configure S3 credentials **and bucket CORS** for browser presigned uploads/downloads
+- Set `TELEGRAM_WEBHOOK_SECRET` and register the same `secret_token` with Telegram
 - Set `REGISTRATION_ENABLED=false` after initial user setup if desired
 - Configure SMTP for email notifications
 - Set up proper CORS origins in production
-- Use `uvicorn` behind a reverse proxy (nginx, Caddy) for production
+- Use `uvicorn` behind a reverse proxy (nginx, Caddy) for production; forward `X-Forwarded-For`
 
 See [docs/deployment.md](docs/deployment.md) for the full environment variable
-reference and production checklist.
+reference and production checklist, and [docs/operations.md](docs/operations.md)
+for S3 CORS, backup/restore, key rotation, and monitoring.
+
+## Known limitations
+
+- **A forgotten Master Password cannot be recovered.** The server never holds
+  the Master Key or plaintext, so losing the password means losing access to
+  encrypted entries.
+- A `friends`-visibility entry created **before** a friendship (with no `Share`
+  record) cannot be re-wrapped by the server and returns 404 to the friend.
+- The rate limiter is in-memory and per-process. Multiple workers/replicas
+  multiply the effective limit; enforce global limits at the edge.
 
 ## License
 
-Private — internal project.
+Proprietary — internal use only. See [LICENSE](LICENSE).

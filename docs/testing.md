@@ -39,6 +39,7 @@ always wins.
 | `S3_SECRET_ACCESS_KEY` | ″ |
 | `TELEGRAM_BOT_TOKEN` | `/me/telegram/request-link` returns 503 without it |
 | `TELEGRAM_BOT_USERNAME` | ″ |
+| `AUDIT_LOG_PATH` | Empty overrides `.env` so tests never write the operator audit log |
 
 ## Layout
 
@@ -85,7 +86,10 @@ cannot reach its cache directory.
 ## CI
 
 `.github/workflows/tests.yml` runs the same suite on every push/PR with the
-identical dummy environment variables.
+identical dummy environment variables. A second job, `migrations`, starts a
+PostgreSQL 17 service and runs `alembic upgrade head` plus `alembic current` to
+verify the production migration path. `release.yml` runs the test suite on
+version tags before publishing a GitHub release.
 
 ## Adding tests
 

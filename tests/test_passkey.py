@@ -146,7 +146,7 @@ class TestPasskeyRegisterComplete:
             cookies=cookies,
         )
         assert response.status_code == 400
-        assert "No pending registration" in response.json()["detail"]
+        assert "No pending registration" in response.json()["error"]["message"]
 
     @pytest.mark.asyncio
     async def test_register_complete_unauthorized(self, client: AsyncClient):
@@ -186,7 +186,7 @@ class TestPasskeyRegisterComplete:
             cookies=cookies,
         )
         assert response.status_code == 400
-        assert "failed" in response.json()["detail"].lower()
+        assert "failed" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_register_complete_pending_state_preserved_on_failure(
@@ -264,7 +264,7 @@ class TestPasskeyLoginComplete:
             },
         )
         assert response.status_code == 401
-        assert "not found" in response.json()["detail"].lower()
+        assert "not found" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_login_complete_no_pending_auth(
@@ -499,7 +499,7 @@ class TestPasskeyErrorHandling:
             )
 
         assert response.status_code == 409
-        assert "already registered" in response.json()["detail"].lower()
+        assert "already registered" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_register_begin_without_display_name(
@@ -663,7 +663,7 @@ class TestPasskeyRenameCredential:
             cookies=cookies,
         )
         assert response.status_code == 404
-        assert "not found" in response.json()["detail"].lower()
+        assert "not found" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_rename_wrong_owner(
@@ -713,7 +713,7 @@ class TestPasskeyRenameCredential:
             cookies=cookies,
         )
         assert response.status_code == 400
-        assert "empty" in response.json()["detail"].lower()
+        assert "empty" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_rename_unauthorized(self, client: AsyncClient):
@@ -935,7 +935,7 @@ class TestPasskeyRegisterCompleteSuccess:
             )
 
         assert response.status_code == 409, response.text
-        assert "already registered" in response.json()["detail"].lower()
+        assert "already registered" in response.json()["error"]["message"].lower()
 
 
 # ─── Tests for login/complete error branches ───────────────────────────
@@ -971,7 +971,7 @@ class TestPasskeyLoginCompleteErrors:
             json={"credential": _make_credential_json("orphan-cred", challenge_b64)},
         )
         assert response.status_code == 401
-        assert "user not found" in response.json()["detail"].lower()
+        assert "user not found" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_login_complete_no_public_key(
@@ -1000,7 +1000,7 @@ class TestPasskeyLoginCompleteErrors:
             },
         )
         assert response.status_code == 401
-        assert "no public key" in response.json()["detail"].lower()
+        assert "no public key" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_login_complete_verification_exception(
@@ -1034,7 +1034,7 @@ class TestPasskeyLoginCompleteErrors:
             )
 
         assert response.status_code == 401
-        assert "failed" in response.json()["detail"].lower()
+        assert "failed" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
     async def test_login_complete_challenge_padding_branch(
