@@ -1,6 +1,11 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
+
+
+def _oidc_env(suffix: str) -> AliasChoices:
+    """Accept OIDC_* env names, falling back to the legacy provider-prefixed names."""
+    return AliasChoices(f"OIDC_{suffix}", f"KEYCLOAK_{suffix}")
 
 
 class Settings(BaseSettings):
@@ -36,12 +41,20 @@ class Settings(BaseSettings):
     GITHUB_CLIENT_SECRET: str | None = None
     GITHUB_REDIRECT_URI: str | None = None
 
-    KEYCLOAK_CLIENT_ID: str | None = None
-    KEYCLOAK_CLIENT_SECRET: str | None = None
-    KEYCLOAK_ISSUER_URL: str | None = (
-        None  # e.g. https://keycloak.example.com/realms/myrealm
+    # Generic third-party OAuth via OpenID Connect discovery.
+    OIDC_CLIENT_ID: str | None = Field(
+        default=None, validation_alias=_oidc_env("CLIENT_ID")
     )
-    KEYCLOAK_REDIRECT_URI: str | None = None
+    OIDC_CLIENT_SECRET: str | None = Field(
+        default=None, validation_alias=_oidc_env("CLIENT_SECRET")
+    )
+    OIDC_ISSUER_URL: str | None = Field(
+        default=None,  # e.g. https://idp.example.com/realms/myrealm
+        validation_alias=_oidc_env("ISSUER_URL"),
+    )
+    OIDC_REDIRECT_URI: str | None = Field(
+        default=None, validation_alias=_oidc_env("REDIRECT_URI")
+    )
 
     ADMIN_EMAILS: str = ""
 

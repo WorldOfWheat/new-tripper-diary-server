@@ -104,6 +104,8 @@ Tripper Diary Security Team""",
     "method_oauth:google_en": "Google OAuth",
     "method_oauth:github_zh-TW": "GitHub 登入",
     "method_oauth:github_en": "GitHub OAuth",
+    "method_oauth:oidc_zh-TW": "第三方 OAuth 登入",
+    "method_oauth:oidc_en": "Third-party OAuth",
     "method_passkey_zh-TW": "Passkey",
     "method_passkey_en": "Passkey",
     # ── Action labels ──

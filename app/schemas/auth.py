@@ -5,7 +5,7 @@ from .core import UserSummary
 
 
 class OAuthProvider(BaseModel):
-    provider: Literal["google", "github", "keycloak"]
+    provider: Literal["google", "github", "oidc"]
     auth_url: str
 
 
@@ -15,7 +15,7 @@ class OAuthProvidersResponse(BaseModel):
 
 
 class OAuthCallbackRequest(BaseModel):
-    provider: Literal["google", "github", "keycloak"]
+    provider: Literal["google", "github", "oidc"]
     code: str
     redirect_uri: str
     state: str

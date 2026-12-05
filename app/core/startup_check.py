@@ -138,10 +138,8 @@ async def perform_startup_checks(commit_hash: str) -> None:
     github_ok = _oauth_provider_configured("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET")
     _print_item("GitHub OAuth", _check(github_ok))
 
-    keycloak_ok = _oauth_provider_configured(
-        "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET"
-    )
-    _print_item("Keycloak OAuth", _check(keycloak_ok))
+    oidc_ok = _oauth_provider_configured("OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET")
+    _print_item("Third-party OAuth (OIDC)", _check(oidc_ok))
 
     # ── Feature Toggles ─────────────────────────────────────────────────
     _print_section("Feature Toggles")
