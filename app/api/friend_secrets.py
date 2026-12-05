@@ -7,6 +7,8 @@ This allows shared secrets to survive IndexedDB clears
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from uuid import UUID
 
 from app.db.database import get_db
@@ -76,29 +78,31 @@ async def upsert_friend_secret(
     db: AsyncSession = Depends(get_db),
 ):
     """Upload or update a wrapped shared secret for a friend."""
-    # Upsert: delete existing then insert fresh
-    stmt = select(FriendSecret).where(
-        and_(
-            FriendSecret.user_id == current_user.id,
-            FriendSecret.friend_user_id == request.friend_user_id,
+    # Atomic upsert on the unique (user_id, friend_user_id) key. A
+    # delete-then-insert would race with a concurrent upload from another device.
+    dialect = db.bind.dialect.name if db.bind is not None else "postgresql"
+    insert = sqlite_insert if dialect == "sqlite" else pg_insert
+    stmt = (
+        insert(FriendSecret)
+        .values(
+            user_id=current_user.id,
+            friend_user_id=request.friend_user_id,
+            ciphertext_b64=request.wrapped_secret.ciphertext_b64,
+            alg=request.wrapped_secret.alg,
+            nonce_b64=request.wrapped_secret.nonce_b64,
+            version=request.wrapped_secret.version,
+        )
+        .on_conflict_do_update(
+            index_elements=["user_id", "friend_user_id"],
+            set_={
+                "ciphertext_b64": request.wrapped_secret.ciphertext_b64,
+                "alg": request.wrapped_secret.alg,
+                "nonce_b64": request.wrapped_secret.nonce_b64,
+                "version": request.wrapped_secret.version,
+            },
         )
     )
-    result = await db.execute(stmt)
-    existing = result.scalar_one_or_none()
-
-    if existing:
-        await db.delete(existing)
-        await db.flush()
-
-    fs = FriendSecret(
-        user_id=current_user.id,
-        friend_user_id=request.friend_user_id,
-        ciphertext_b64=request.wrapped_secret.ciphertext_b64,
-        alg=request.wrapped_secret.alg,
-        nonce_b64=request.wrapped_secret.nonce_b64,
-        version=request.wrapped_secret.version,
-    )
-    db.add(fs)
+    await db.execute(stmt)
     await db.commit()
 
 

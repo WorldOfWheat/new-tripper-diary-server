@@ -328,13 +328,18 @@ async def _create_token_pair(user: User, db: AsyncSession) -> tuple[str, str, in
 
 
 def _get_client_ip(request: Request) -> str:
-    """Extract client IP from request, respecting proxies."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip.strip()
+    """Extract client IP from request.
+
+    Forwarding headers are only trusted when TRUST_PROXY_HEADERS is enabled.
+    Otherwise any client can spoof X-Forwarded-For and bypass rate limits.
+    """
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        real_ip = request.headers.get("X-Real-IP")
+        if real_ip:
+            return real_ip.strip()
     client = request.client
     if client:
         return client.host

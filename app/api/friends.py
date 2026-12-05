@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, and_, update
 from sqlalchemy.orm import selectinload
 from uuid import UUID
 
@@ -8,7 +8,7 @@ from app.schemas import friends as schemas
 from app.schemas.core import StatusOk, UserSummary
 from app.db.database import get_db
 from app.models.user import User
-from app.models.crypto import FriendRequest, HandshakeMessage, Friendship
+from app.models.crypto import FriendRequest, HandshakeMessage, Friendship, Prekey
 from app.api.deps import get_current_user
 
 from pydantic import BaseModel, field_validator
@@ -38,12 +38,109 @@ class SearchUsersResponse(BaseModel):
     users: list[UserSummary]
 
 
+async def _get_prekey_for_recipient(
+    db: AsyncSession, *, owner_id: UUID, prekey_id: int, claimer_id: UUID
+) -> Prekey | None:
+    """Return `prekey_id` if it belongs to `owner_id` and was claimed by `claimer_id`."""
+    result = await db.execute(
+        select(Prekey).where(
+            Prekey.user_id == owner_id,
+            Prekey.prekey_id == prekey_id,
+            Prekey.claimed_by == claimer_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
 @router.post("/requests", response_model=schemas.CreateFriendRequestResponse)
 async def create_friend_request(
     request: schemas.CreateFriendRequestRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if request.to_user_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot send a friend request to yourself.",
+        )
+
+    # The target must exist (the foreign key would otherwise produce a 500).
+    target = (
+        await db.execute(select(User).where(User.id == request.to_user_id))
+    ).scalar_one_or_none()
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found."
+        )
+
+    # Do not allow duplicate pending/active requests in either direction.
+    existing = (
+        await db.execute(
+            select(FriendRequest)
+            .where(
+                FriendRequest.status.in_(["pending", "active"]),
+                or_(
+                    and_(
+                        FriendRequest.from_user_id == current_user.id,
+                        FriendRequest.to_user_id == request.to_user_id,
+                    ),
+                    and_(
+                        FriendRequest.from_user_id == request.to_user_id,
+                        FriendRequest.to_user_id == current_user.id,
+                    ),
+                ),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A friend request already exists between these users.",
+        )
+
+    hs = request.handshake_message
+
+    # When the handshake names prekeys, they must actually belong to the
+    # recipient and must have been claimed by the sender. This prevents arbitrary
+    # prekey ids and makes the "recipient_prekey_id" field trustworthy enough for
+    # the receiver's lookup.
+    if hs.recipient_prekey_id is not None:
+        if request.using_prekey.prekey_id != hs.recipient_prekey_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="using_prekey.prekey_id must match handshake_message.recipient_prekey_id.",
+            )
+        signed_prekey = await _get_prekey_for_recipient(
+            db,
+            owner_id=request.to_user_id,
+            prekey_id=hs.recipient_prekey_id,
+            claimer_id=current_user.id,
+        )
+        if not signed_prekey:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="recipient_prekey_id does not belong to the recipient or was not claimed by you.",
+            )
+
+    if hs.recipient_one_time_prekey_id is not None:
+        if hs.recipient_one_time_prekey_id == hs.recipient_prekey_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The signed-prekey and one-time-prekey ids must differ.",
+            )
+        one_time = await _get_prekey_for_recipient(
+            db,
+            owner_id=request.to_user_id,
+            prekey_id=hs.recipient_one_time_prekey_id,
+            claimer_id=current_user.id,
+        )
+        if not one_time:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="recipient_one_time_prekey_id does not belong to the recipient or was not claimed by you.",
+            )
+
     freq = FriendRequest(
         from_user_id=current_user.id, to_user_id=request.to_user_id, status="pending"
     )
@@ -53,16 +150,17 @@ async def create_friend_request(
     msg = HandshakeMessage(
         friend_request_id=freq.friend_request_id,
         sender_id=current_user.id,
-        type=request.handshake_message.type,
-        sender_identity_version=request.handshake_message.sender_identity_version,
-        recipient_prekey_id=request.handshake_message.recipient_prekey_id,
-        sender_ephemeral_public_key_b64=request.handshake_message.sender_ephemeral_public_key_b64,
-        payload_ciphertext=request.handshake_message.payload_cipher.ciphertext_b64,
-        payload_alg=request.handshake_message.payload_cipher.alg,
-        payload_nonce=request.handshake_message.payload_cipher.nonce_b64,
-        payload_aad=request.handshake_message.payload_cipher.aad_b64,
-        payload_version=request.handshake_message.payload_cipher.version,
-        signature_b64=request.handshake_message.signature_b64,
+        type=hs.type,
+        sender_identity_version=hs.sender_identity_version,
+        recipient_prekey_id=hs.recipient_prekey_id,
+        recipient_one_time_prekey_id=hs.recipient_one_time_prekey_id,
+        sender_ephemeral_public_key_b64=hs.sender_ephemeral_public_key_b64,
+        payload_ciphertext=hs.payload_cipher.ciphertext_b64,
+        payload_alg=hs.payload_cipher.alg,
+        payload_nonce=hs.payload_cipher.nonce_b64,
+        payload_aad=hs.payload_cipher.aad_b64,
+        payload_version=hs.payload_cipher.version,
+        signature_b64=hs.signature_b64,
     )
     db.add(msg)
     await db.commit()
@@ -109,6 +207,30 @@ async def list_incoming_friend_requests(
     return schemas.ListIncomingFriendRequestsResponse(requests=requests)
 
 
+async def _get_participant_friend_request(
+    db: AsyncSession, *, friend_request_id: UUID, user_id: UUID
+) -> FriendRequest:
+    """Fetch a friend request, but only if `user_id` is the sender or recipient.
+
+    Returning 404 (rather than 403) avoids leaking whether a request exists.
+    """
+    result = await db.execute(
+        select(FriendRequest).where(
+            FriendRequest.friend_request_id == friend_request_id,
+            or_(
+                FriendRequest.from_user_id == user_id,
+                FriendRequest.to_user_id == user_id,
+            ),
+        )
+    )
+    freq = result.scalar_one_or_none()
+    if not freq:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Friend request not found"
+        )
+    return freq
+
+
 @router.get(
     "/requests/{friend_request_id}/handshake-messages",
     response_model=schemas.ListHandshakeMessagesResponse,
@@ -119,6 +241,10 @@ async def list_handshake_messages(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _get_participant_friend_request(
+        db, friend_request_id=friend_request_id, user_id=current_user.id
+    )
+
     stmt = (
         select(HandshakeMessage)
         .where(HandshakeMessage.friend_request_id == friend_request_id)
@@ -139,6 +265,7 @@ async def list_handshake_messages(
                     type=msg.type,
                     sender_identity_version=msg.sender_identity_version,
                     recipient_prekey_id=msg.recipient_prekey_id,
+                    recipient_one_time_prekey_id=msg.recipient_one_time_prekey_id,
                     sender_ephemeral_public_key_b64=msg.sender_ephemeral_public_key_b64,
                     payload_cipher=schemas.CipherEnvelope(
                         ciphertext_b64=msg.payload_ciphertext,
@@ -166,20 +293,26 @@ async def post_handshake_message(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Post a reply handshake message for a friend request (relayed through server)."""
+    """Post a handshake message for a friend request (relayed through server)."""
+    await _get_participant_friend_request(
+        db, friend_request_id=friend_request_id, user_id=current_user.id
+    )
+
+    hs = request.handshake_message
     msg = HandshakeMessage(
         friend_request_id=friend_request_id,
         sender_id=current_user.id,
-        type=request.handshake_message.type,
-        sender_identity_version=request.handshake_message.sender_identity_version,
-        recipient_prekey_id=request.handshake_message.recipient_prekey_id,
-        sender_ephemeral_public_key_b64=request.handshake_message.sender_ephemeral_public_key_b64,
-        payload_ciphertext=request.handshake_message.payload_cipher.ciphertext_b64,
-        payload_alg=request.handshake_message.payload_cipher.alg,
-        payload_nonce=request.handshake_message.payload_cipher.nonce_b64,
-        payload_aad=request.handshake_message.payload_cipher.aad_b64,
-        payload_version=request.handshake_message.payload_cipher.version,
-        signature_b64=request.handshake_message.signature_b64,
+        type=hs.type,
+        sender_identity_version=hs.sender_identity_version,
+        recipient_prekey_id=hs.recipient_prekey_id,
+        recipient_one_time_prekey_id=hs.recipient_one_time_prekey_id,
+        sender_ephemeral_public_key_b64=hs.sender_ephemeral_public_key_b64,
+        payload_ciphertext=hs.payload_cipher.ciphertext_b64,
+        payload_alg=hs.payload_cipher.alg,
+        payload_nonce=hs.payload_cipher.nonce_b64,
+        payload_aad=hs.payload_cipher.aad_b64,
+        payload_version=hs.payload_cipher.version,
+        signature_b64=hs.signature_b64,
     )
     db.add(msg)
     await db.commit()
@@ -206,6 +339,25 @@ async def accept_friend_request(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Friend request not found"
         )
+    if freq.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Friend request is no longer pending",
+        )
+
+    # Guard against a concurrent double-accept creating duplicate friendships.
+    existing_friendship = (
+        await db.execute(
+            select(Friendship).where(
+                Friendship.user1_id == current_user.id,
+                Friendship.user2_id == freq.from_user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_friendship:
+        freq.status = "active"
+        await db.commit()
+        return StatusOk()
 
     freq.status = "active"
 
@@ -235,6 +387,11 @@ async def reject_friend_request(
     if not freq:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Friend request not found"
+        )
+    if freq.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Friend request is no longer pending",
         )
 
     freq.status = "rejected"
@@ -269,6 +426,26 @@ async def remove_friend(
         )
     )
     reverse_fs = reverse_result.scalar_one_or_none()
+
+    # Cancel the active request that produced this friendship, so the pair can
+    # send a new request after removing and re-adding each other.
+    await db.execute(
+        update(FriendRequest)
+        .where(
+            FriendRequest.status == "active",
+            or_(
+                and_(
+                    FriendRequest.from_user_id == current_user.id,
+                    FriendRequest.to_user_id == fs.user2_id,
+                ),
+                and_(
+                    FriendRequest.from_user_id == fs.user2_id,
+                    FriendRequest.to_user_id == current_user.id,
+                ),
+            ),
+        )
+        .values(status="cancelled")
+    )
 
     await db.delete(fs)
     if reverse_fs:

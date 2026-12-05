@@ -6,10 +6,14 @@ from .core import CipherEnvelope, UserSummary
 
 
 class FriendHandshakeMessage(BaseModel):
-    type: Literal["handshake-v1"]
+    type: Literal["handshake-v1", "handshake-v2"]
     sender_identity_version: int = Field(ge=1)
-    # The recipient's one-time prekey the sender claimed. None for legacy handshakes.
+    # In handshake-v2 this is the recipient's signed-prekey slot. In handshake-v1
+    # it is the single prekey used for both the signed-prekey and one-time slots.
     recipient_prekey_id: int | None = None
+    # Optional one-time prekey used for the fourth DH in handshake-v2. None when
+    # the recipient had no one-time prekey available (3-DH variant).
+    recipient_one_time_prekey_id: int | None = None
     sender_ephemeral_public_key_b64: str
     payload_cipher: CipherEnvelope
     signature_b64: str

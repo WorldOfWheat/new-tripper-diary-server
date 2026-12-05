@@ -5,6 +5,7 @@ from sqlalchemy import (
     Integer,
     DateTime,
     ForeignKey,
+    Index,
     Uuid,
     Text,
     UniqueConstraint,
@@ -15,6 +16,7 @@ from .base import Base
 
 class CryptoIdentity(Base):
     __tablename__ = "crypto_identities"
+    __table_args__ = (UniqueConstraint("user_id", name="uq_crypto_identity_user"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
@@ -34,6 +36,10 @@ class CryptoIdentity(Base):
 
 class Prekey(Base):
     __tablename__ = "prekeys"
+    __table_args__ = (
+        UniqueConstraint("user_id", "prekey_id", name="uq_prekey_user_prekey"),
+        Index("ix_prekeys_user_claimed", "user_id", "claimed_by"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
@@ -46,6 +52,9 @@ class Prekey(Base):
     )
     claimed_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id"), nullable=True
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 
@@ -86,6 +95,11 @@ class FriendSecret(Base):
     """Stores shared secrets wrapped by master key, so they survive IndexedDB clears."""
 
     __tablename__ = "friend_secrets"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "friend_user_id", name="uq_friend_secret_user_friend"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
@@ -128,9 +142,14 @@ class HandshakeMessage(Base):
     sender_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
     type: Mapped[str] = mapped_column(String(50))
     sender_identity_version: Mapped[int] = mapped_column(Integer)
-    # Which of the recipient's one-time prekeys the sender claimed.
-    # NULL for legacy handshakes that used the identity key directly.
+    # Which of the recipient's prekeys the sender claimed. In handshake-v2
+    # `recipient_prekey_id` is the signed-prekey slot and
+    # `recipient_one_time_prekey_id` is the optional one-time-prekey slot.
+    # Both NULL for legacy handshakes that used the identity key directly.
     recipient_prekey_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    recipient_one_time_prekey_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
     sender_ephemeral_public_key_b64: Mapped[str] = mapped_column(String)
     payload_ciphertext: Mapped[str] = mapped_column(String)
     payload_alg: Mapped[str] = mapped_column(String(50))

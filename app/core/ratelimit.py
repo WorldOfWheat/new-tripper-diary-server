@@ -7,6 +7,8 @@ from fastapi import Request, HTTPException, status
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
+from app.core.config import settings
+
 
 class InMemoryRateLimiter:
     """Simple in-memory sliding window rate limiter."""
@@ -61,6 +63,9 @@ RATE_LIMITS: dict[str, tuple[int, int]] = {
     "/api/v1/entries": (60, 60),  # 60 requests per minute
     "/api/v1/objects": (60, 60),  # 60 requests per minute
     "/api/v1/friends": (60, 60),  # 60 requests per minute
+    # Claim is more sensitive than the rest of the prekey endpoints: keep it
+    # below the broader /prekeys limit so a single client cannot drain a pool.
+    "/api/v1/prekeys/claim": (30, 60),  # 30 claims per minute
     "/api/v1/prekeys": (60, 60),  # 60 requests per minute
     "/api/v1/shares": (60, 60),  # 60 requests per minute
     "/api/v1/me": (60, 60),  # 60 requests per minute
@@ -79,13 +84,18 @@ def _get_path_limit(path: str) -> tuple[int, int]:
 
 
 def _get_client_ip(request: Request) -> str:
-    """Extract client IP from request, respecting proxies."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip.strip()
+    """Extract client IP from request.
+
+    Forwarding headers are only trusted when TRUST_PROXY_HEADERS is enabled.
+    Otherwise any client can spoof X-Forwarded-For and bypass rate limits.
+    """
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        real_ip = request.headers.get("X-Real-IP")
+        if real_ip:
+            return real_ip.strip()
     client = request.client
     if client:
         return client.host

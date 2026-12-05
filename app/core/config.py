@@ -75,6 +75,20 @@ class Settings(BaseSettings):
     # When False, only existing users can log in; new user registration is disabled.
     REGISTRATION_ENABLED: bool = True
 
+    # Trust X-Forwarded-For / X-Real-IP. Only enable this when the app is behind
+    # a proxy that overwrites those headers; otherwise clients can spoof their IP
+    # and bypass rate limits.
+    TRUST_PROXY_HEADERS: bool = False
+
+    # Prekey claim limits (per rolling hour). These prevent one account from
+    # draining another user's one-time-prekey pool, which would force the weaker
+    # legacy single-DH handshake.
+    PREKEY_CLAIM_LIMIT_PER_TARGET_PER_HOUR: int = 20
+    PREKEY_CLAIM_GLOBAL_LIMIT_PER_TARGET_PER_HOUR: int = 200
+    # Cleanup retention for claimed prekeys and unclaimed prekeys.
+    PREKEY_CLAIMED_RETENTION_DAYS: int = 7
+    PREKEY_UNCLAIMED_EXPIRY_DAYS: int = 30
+
     # ── SMTP / Email notifications ────────────────────────────────────────
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
