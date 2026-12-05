@@ -16,6 +16,44 @@
 5. Configure S3 bucket CORS and `TELEGRAM_WEBHOOK_SECRET` if you have not
    already. See the [production checklist](deployment.md#production-checklist).
 
+## Prekey/handshake hardening (revision `d2e3f4a5b6c7`)
+
+This upgrade adds the following schema changes:
+
+- `prekeys.claimed_at` and a unique `(user_id, prekey_id)` constraint;
+- a composite index on `(user_id, claimed_by)`;
+- unique constraints on `crypto_identities.user_id` and
+  `friend_secrets (user_id, friend_user_id)`;
+- `handshake_messages.recipient_one_time_prekey_id` for handshake-v2.
+
+The migration de-duplicates existing rows before adding the constraints, so it
+is safe to run on a database that predates the fix.
+
+```bash
+cd tripper-diary-server
+uv sync --frozen
+alembic upgrade head
+```
+
+New configuration (defaults shown):
+
+```dotenv
+TRUST_PROXY_HEADERS=false
+PREKEY_CLAIM_LIMIT_PER_TARGET_PER_HOUR=20
+PREKEY_CLAIM_GLOBAL_LIMIT_PER_TARGET_PER_HOUR=200
+PREKEY_CLAIMED_RETENTION_DAYS=7
+PREKEY_UNCLAIMED_EXPIRY_DAYS=30
+```
+
+- Set `TRUST_PROXY_HEADERS=true` only if the app is behind a proxy that
+  overwrites `X-Forwarded-For` / `X-Real-IP`. Before this change those headers
+  were always trusted, which allowed rate-limit bypass.
+- Deploy the web client together with the backend. New handshakes use
+  `handshake-v2`; the backend still accepts `handshake-v1` for older clients.
+  After upgrading, users should refresh the web app so both sides use v2.
+- No data re-encryption is required. Existing shared secrets and handshakes
+  remain valid.
+
 ## 0.1.0 → 1.0.0
 
 ### Backend

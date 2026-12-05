@@ -66,8 +66,9 @@ that raise an explicit `{"error": {...}}` dict keep their code.
 
 The cleanup task deletes expired `master_key_challenges`, expired/revoked
 `refresh_tokens`, expired `telegram_link_codes`, trims `login_records` to the
-most recent 200 per user, and drops claimed prekeys uploaded more than 7 days
-ago.
+most recent 200 per user, drops claimed prekeys after
+`PREKEY_CLAIMED_RETENTION_DAYS`, and drops never-claimed prekeys after
+`PREKEY_UNCLAIMED_EXPIRY_DAYS`.
 
 ## Layers
 
@@ -122,7 +123,7 @@ erDiagram
 | Table | Purpose |
 | ----- | ------- |
 | `crypto_identities` | `identity_version`, plaintext Ed25519/X25519 **public** keys, and the master-key-wrapped private-key bundle |
-| `prekeys` | Public one-time prekey + signature, `claimed_by` |
+| `prekeys` | Public one-time prekey + signature, `claimed_by`, `claimed_at`; unique `(user_id, prekey_id)` |
 | `prekey_private_keys` | Append-only, individually wrapped prekey private keys (unique per `user_id, prekey_id`) |
 | `friend_secrets` | Shared secrets wrapped by the owner's Master Key (survive IndexedDB clears) |
 
@@ -139,7 +140,7 @@ erDiagram
 | Table | Purpose |
 | ----- | ------- |
 | `friend_requests` | `pending` / `active` / `rejected` / `cancelled` |
-| `handshake_messages` | Relayed X3DH-style handshake payload (ephemeral public key, wrapped payload, signature, claimed prekey id) |
+| `handshake_messages` | Relayed handshake payload (`handshake-v1`/`handshake-v2`, ephemeral public key, wrapped payload, signature, signed-prekey id, optional one-time-prekey id) |
 | `friendships` | Accepted pair (`user1_id`, `user2_id`) |
 
 ## Encryption model in one paragraph
@@ -150,13 +151,21 @@ agreement, prekey private keys). Public keys and wrapped private bundles are
 stored server-side. Each diary entry gets a random symmetric **entry key**, which
 wraps the payload; the entry key itself is wrapped by the Master Key (for the
 owner) or by a per-friend shared secret (for shares). Friend handshakes are
-X3DH-style: the sender claims a one-time prekey, performs DH, signs the payload
-with its Ed25519 identity key, and relays ciphertext through the server. Safety
-codes are derived client-side from both identity keys and the shared secret.
+X3DH-style: the sender claims a signed-prekey slot and an optional one-time
+prekey slot, verifies both Ed25519 prekey signatures, performs DH, signs a full
+transcript (identities, prekey ids, ephemeral key, payload cipher) with its
+Ed25519 identity key, and relays ciphertext through the server. The KDF is
+domain-separated (`F`) and binds both identities and prekey ids. Safety codes are
+derived client-side from both identity keys and the shared secret.
+
+The current client keeps a long-lived per-friend shared secret and does not
+implement a Double Ratchet; a leaked shared secret or Master Key exposes past
+and future shares with that friend. That limitation is documented in the web
+crypto design.
 
 Because the server only relays ciphertext, a malicious server is limited to
 denial of service, metadata analysis, and key substitution — the latter is what
-safety-code comparison detects.
+prekey-signature verification and safety-code comparison detect.
 
 ## Configuration
 

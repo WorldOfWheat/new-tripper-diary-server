@@ -64,7 +64,8 @@ Pydantic 的 `"Value error, "` 前綴。只帶字串的 `HTTPException` detail �
 
 Cleanup task 會刪除過期的 `master_key_challenges`、過期/已撤銷的
 `refresh_tokens`、過期的 `telegram_link_codes`，把 `login_records` 每人精簡到最近
-200 筆，並移除上傳超過 7 天的已領取 prekey。
+200 筆，依 `PREKEY_CLAIMED_RETENTION_DAYS` 移除已領取的 prekey，並依
+`PREKEY_UNCLAIMED_EXPIRY_DAYS` 移除從未領取的 prekey。
 
 ## 分層
 
@@ -118,7 +119,7 @@ erDiagram
 | 資料表 | 用途 |
 | ------ | ---- |
 | `crypto_identities` | `identity_version`、明文 Ed25519/X25519 **公鑰**，以及以 Master Key 包裝的私鑰 bundle |
-| `prekeys` | 公開的一次性 prekey + 簽章、`claimed_by` |
+| `prekeys` | 公開的一次性 prekey + 簽章、`claimed_by`、`claimed_at`；`(user_id, prekey_id)` 唯一 |
 | `prekey_private_keys` | 只追加（append-only）、各自包裝的 prekey 私鑰（`user_id, prekey_id` 唯一） |
 | `friend_secrets` | 以擁有者 Master Key 包裝的共享密鑰（可在 IndexedDB 被清除後復原） |
 
@@ -135,7 +136,7 @@ erDiagram
 | 資料表 | 用途 |
 | ------ | ---- |
 | `friend_requests` | `pending` / `active` / `rejected` / `cancelled` |
-| `handshake_messages` | 轉送的 X3DH 風格 handshake payload（ephemeral 公鑰、包裝 payload、簽章、宣稱的 prekey id） |
+| `handshake_messages` | 轉送的 handshake payload（`handshake-v1`/`handshake-v2`、ephemeral 公鑰、包裝 payload、簽章、signed-prekey id、可選 one-time-prekey id） |
 | `friendships` | 已接受的配對（`user1_id`、`user2_id`） |
 
 ## 一段話說明加密模型
@@ -144,11 +145,18 @@ erDiagram
 （Ed25519 簽章、X25519 金鑰協議、prekey 私鑰）。公鑰與包裝後的私鑰 bundle 存在
 伺服器。每篇日記有隨機的對稱 **entry key** 用來加密 payload；entry key 本身則由
 Master Key 包裝（擁有者）或每位朋友的共享密鑰包裝（分享）。好友 handshake 採
-X3DH 風格：發送者領取一次性 prekey、執行 DH、用 Ed25519 身分金鑰簽署 payload，
-再透過伺服器轉送密文。安全碼由雙方身分金鑰與共享密鑰在用戶端推導。
+X3DH 風格：發送者領取 signed-prekey 槽位與可選的 one-time-prekey 槽位、驗證兩把
+prekey 的 Ed25519 簽章、執行 DH、用 Ed25519 身分金鑰簽署完整 transcript（雙方
+身分、prekey id、ephemeral key、payload cipher），再透過伺服器轉送密文。KDF 有
+domain separation（`F`）並綁定雙方身分與 prekey id。安全碼由雙方身分金鑰與共享
+密鑰在用戶端推導。
+
+目前用戶端會長期重複使用 per-friend 共享密鑰，尚未實作 Double Ratchet；若共享密鑰
+或 Master Key 外洩，與該好友的過去與未來分享都會曝險。此限制記錄在 web 的 crypto
+設計文件中。
 
 由於伺服器只轉送密文，惡意伺服器能做的僅限於阻斷服務、中介資料分析與金鑰替換；
-後者正是安全碼比對要偵測的攻擊。
+後者正是 prekey 驗簽與安全碼比對要偵測的攻擊。
 
 ## 設定
 

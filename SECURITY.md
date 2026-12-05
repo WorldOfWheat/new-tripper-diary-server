@@ -36,6 +36,22 @@ serve a malicious frontend if the web deployment is compromised. Safety-code
 comparison is the defence against identity-key substitution during a friend
 handshake.
 
+## Prekey and handshake hardening
+
+- Prekey uploads require a matching `identity_version` and are written
+  idempotently under a unique `(user_id, prekey_id)` constraint.
+- Claims use a conditional update (`claimed_by IS NULL`) so concurrent callers
+  cannot receive the same prekey. Claimed rows record `claimed_at`.
+- Claim counts are limited per `(claimer, target)` and per target per rolling
+  hour. This prevents one account from draining another user's prekey pool and
+  forcing a weaker legacy handshake.
+- Handshake-message reads/writes require the caller to be a participant of the
+  friend request. When a handshake names prekey ids, the server checks they
+  belong to the recipient and were claimed by the sender.
+- `X-Forwarded-For` / `X-Real-IP` are only trusted when
+  `TRUST_PROXY_HEADERS=true`. Set it only behind a proxy that overwrites those
+  headers.
+
 ## Known limitations
 
 - A forgotten Master Password cannot be recovered. Losing it means losing
@@ -49,6 +65,11 @@ handshake.
   global enforcement.
 - Entry titles, dates, word counts, visibility, object sizes, and the social
   graph are not encrypted. Treat database access as sensitive.
+- The client handshake derives a long-lived per-friend shared secret and does
+  not implement a Double Ratchet. A leaked shared secret or Master Key exposes
+  past and future shares with that friend.
+- Identity substitution by a malicious server is only detectable through
+  out-of-band safety-code comparison; there is no key transparency log yet.
 
 ## Operator responsibilities
 
@@ -57,6 +78,10 @@ handshake.
   `AUDIT_HMAC_KEY`.
 - Keep the S3 bucket private, configure CORS narrowly, and rotate credentials.
 - Set `TELEGRAM_WEBHOOK_SECRET` and register it with Telegram.
+- Enable `TRUST_PROXY_HEADERS` only behind a proxy that overwrites
+  `X-Forwarded-For` / `X-Real-IP`; otherwise leave it off.
+- Keep the periodic cleanup task running so claimed/unclaimed prekeys do not
+  accumulate, and monitor `prekey_claim_limit` 429s for abuse.
 - Restrict `ADMIN_EMAILS`, protect the audit log, and back up the database and
   bucket together.
 - Patch dependencies promptly; the backend and frontend ship lockfiles.

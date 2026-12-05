@@ -4,7 +4,7 @@ Extended tests for auth covering additional flows (aiming for 90% coverage).
 
 import pytest
 from httpx import AsyncClient
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from jose import jwt
 from app.core.config import settings
 
@@ -397,40 +397,46 @@ async def test_oauth_providers_no_github(client: AsyncClient):
 async def test_oauth_providers_keycloak(client: AsyncClient):
     """Test providers list includes Keycloak when configured."""
     with (
-        patch("app.core.config.settings.KEYCLOAK_CLIENT_ID", "kc-client"),
-        patch("app.core.config.settings.KEYCLOAK_REDIRECT_URI", "http://localhost/kc"),
+        patch("app.core.config.settings.OIDC_CLIENT_ID", "kc-client"),
+        patch("app.core.config.settings.OIDC_REDIRECT_URI", "http://localhost/kc"),
         patch(
-            "app.core.config.settings.KEYCLOAK_ISSUER_URL",
+            "app.core.config.settings.OIDC_ISSUER_URL",
             "https://keycloak.example.com",
         ),
-        patch("app.api.auth._discover_keycloak_config") as mock_discover,
+        patch(
+            "app.api.auth._discover_oidc_config",
+            new=AsyncMock(
+                return_value={
+                    "authorization_endpoint": "https://keycloak.example.com/auth",
+                }
+            ),
+        ),
     ):
-        mock_discover.return_value = {
-            "authorization_endpoint": "https://keycloak.example.com/auth",
-        }
         res = await client.get("/api/v1/auth/oauth/providers")
         assert res.status_code == 200
         providers = [p["provider"] for p in res.json()["providers"]]
-        assert "keycloak" in providers
+        assert "oidc" in providers
 
 
 @pytest.mark.asyncio
 async def test_oauth_providers_keycloak_discovery_fails(client: AsyncClient):
     """Test providers list excludes Keycloak when OIDC discovery fails."""
     with (
-        patch("app.core.config.settings.KEYCLOAK_CLIENT_ID", "kc-client"),
-        patch("app.core.config.settings.KEYCLOAK_REDIRECT_URI", "http://localhost/kc"),
+        patch("app.core.config.settings.OIDC_CLIENT_ID", "kc-client"),
+        patch("app.core.config.settings.OIDC_REDIRECT_URI", "http://localhost/kc"),
         patch(
-            "app.core.config.settings.KEYCLOAK_ISSUER_URL",
+            "app.core.config.settings.OIDC_ISSUER_URL",
             "https://keycloak.example.com",
         ),
-        patch("app.api.auth._discover_keycloak_config") as mock_discover,
+        patch(
+            "app.api.auth._discover_oidc_config",
+            new=AsyncMock(return_value=None),
+        ),
     ):
-        mock_discover.return_value = None
         res = await client.get("/api/v1/auth/oauth/providers")
         assert res.status_code == 200
         providers = [p["provider"] for p in res.json()["providers"]]
-        assert "keycloak" not in providers
+        assert "oidc" not in providers
 
 
 @pytest.mark.asyncio
@@ -462,24 +468,30 @@ async def test_oauth_callback_keycloak(client: AsyncClient):
         "avatar_url": "https://example.com/avatar.png",
     }
     with (
-        _patch("app.core.config.settings.KEYCLOAK_CLIENT_ID", "kc-client"),
-        _patch("app.core.config.settings.KEYCLOAK_CLIENT_SECRET", "kc-secret"),
-        _patch("app.core.config.settings.KEYCLOAK_REDIRECT_URI", "http://localhost/kc"),
+        _patch("app.core.config.settings.OIDC_CLIENT_ID", "kc-client"),
+        _patch("app.core.config.settings.OIDC_CLIENT_SECRET", "kc-secret"),
+        _patch("app.core.config.settings.OIDC_REDIRECT_URI", "http://localhost/kc"),
         _patch(
-            "app.core.config.settings.KEYCLOAK_ISSUER_URL",
+            "app.core.config.settings.OIDC_ISSUER_URL",
             "https://keycloak.example.com",
         ),
-        _patch("app.api.auth._discover_keycloak_config") as mock_discover,
-        _patch("app.api.auth._exchange_keycloak_token") as mock_exchange,
+        _patch(
+            "app.api.auth._discover_oidc_config",
+            new=AsyncMock(
+                return_value={
+                    "authorization_endpoint": "https://keycloak.example.com/auth",
+                    "token_endpoint": "https://keycloak.example.com/token",
+                    "userinfo_endpoint": "https://keycloak.example.com/userinfo",
+                }
+            ),
+        ),
+        _patch(
+            "app.api.auth._exchange_oidc_token",
+            new=AsyncMock(return_value=mock_userinfo),
+        ),
     ):
-        mock_discover.return_value = {
-            "authorization_endpoint": "https://keycloak.example.com/auth",
-            "token_endpoint": "https://keycloak.example.com/token",
-            "userinfo_endpoint": "https://keycloak.example.com/userinfo",
-        }
-        mock_exchange.return_value = mock_userinfo
         payload = {
-            "provider": "keycloak",
+            "provider": "oidc",
             "code": "kc_auth_code",
             "redirect_uri": "http://localhost/kc",
             "state": "mock_state",
@@ -497,13 +509,13 @@ async def test_oauth_callback_keycloak_not_configured(client: AsyncClient):
     from unittest.mock import patch as _patch
 
     with (
-        _patch("app.core.config.settings.KEYCLOAK_CLIENT_ID", "kc-client"),
-        _patch("app.core.config.settings.KEYCLOAK_CLIENT_SECRET", ""),
-        _patch("app.core.config.settings.KEYCLOAK_REDIRECT_URI", "http://localhost/kc"),
-        _patch("app.core.config.settings.KEYCLOAK_ISSUER_URL", ""),
+        _patch("app.core.config.settings.OIDC_CLIENT_ID", "kc-client"),
+        _patch("app.core.config.settings.OIDC_CLIENT_SECRET", ""),
+        _patch("app.core.config.settings.OIDC_REDIRECT_URI", "http://localhost/kc"),
+        _patch("app.core.config.settings.OIDC_ISSUER_URL", ""),
     ):
         payload = {
-            "provider": "keycloak",
+            "provider": "oidc",
             "code": "code",
             "redirect_uri": "http://localhost/kc",
             "state": "mock_state",
@@ -519,18 +531,20 @@ async def test_oauth_callback_keycloak_discovery_fails(client: AsyncClient):
     from unittest.mock import patch as _patch
 
     with (
-        _patch("app.core.config.settings.KEYCLOAK_CLIENT_ID", "kc-client"),
-        _patch("app.core.config.settings.KEYCLOAK_CLIENT_SECRET", "kc-secret"),
-        _patch("app.core.config.settings.KEYCLOAK_REDIRECT_URI", "http://localhost/kc"),
+        _patch("app.core.config.settings.OIDC_CLIENT_ID", "kc-client"),
+        _patch("app.core.config.settings.OIDC_CLIENT_SECRET", "kc-secret"),
+        _patch("app.core.config.settings.OIDC_REDIRECT_URI", "http://localhost/kc"),
         _patch(
-            "app.core.config.settings.KEYCLOAK_ISSUER_URL",
+            "app.core.config.settings.OIDC_ISSUER_URL",
             "https://keycloak.example.com",
         ),
-        _patch("app.api.auth._discover_keycloak_config") as mock_discover,
+        _patch(
+            "app.api.auth._discover_oidc_config",
+            new=AsyncMock(return_value=None),
+        ),
     ):
-        mock_discover.return_value = None
         payload = {
-            "provider": "keycloak",
+            "provider": "oidc",
             "code": "code",
             "redirect_uri": "http://localhost/kc",
             "state": "mock_state",
@@ -545,24 +559,30 @@ async def test_oauth_callback_keycloak_exchange_exception(client: AsyncClient):
     from unittest.mock import patch as _patch
 
     with (
-        _patch("app.core.config.settings.KEYCLOAK_CLIENT_ID", "kc-client"),
-        _patch("app.core.config.settings.KEYCLOAK_CLIENT_SECRET", "kc-secret"),
-        _patch("app.core.config.settings.KEYCLOAK_REDIRECT_URI", "http://localhost/kc"),
+        _patch("app.core.config.settings.OIDC_CLIENT_ID", "kc-client"),
+        _patch("app.core.config.settings.OIDC_CLIENT_SECRET", "kc-secret"),
+        _patch("app.core.config.settings.OIDC_REDIRECT_URI", "http://localhost/kc"),
         _patch(
-            "app.core.config.settings.KEYCLOAK_ISSUER_URL",
+            "app.core.config.settings.OIDC_ISSUER_URL",
             "https://keycloak.example.com",
         ),
-        _patch("app.api.auth._discover_keycloak_config") as mock_discover,
-        _patch("app.api.auth._exchange_keycloak_token") as mock_exchange,
+        _patch(
+            "app.api.auth._discover_oidc_config",
+            new=AsyncMock(
+                return_value={
+                    "authorization_endpoint": "https://keycloak.example.com/auth",
+                    "token_endpoint": "https://keycloak.example.com/token",
+                    "userinfo_endpoint": "https://keycloak.example.com/userinfo",
+                }
+            ),
+        ),
+        _patch(
+            "app.api.auth._exchange_oidc_token",
+            new=AsyncMock(side_effect=Exception("Keycloak exchange failed")),
+        ),
     ):
-        mock_discover.return_value = {
-            "authorization_endpoint": "https://keycloak.example.com/auth",
-            "token_endpoint": "https://keycloak.example.com/token",
-            "userinfo_endpoint": "https://keycloak.example.com/userinfo",
-        }
-        mock_exchange.side_effect = Exception("Keycloak exchange failed")
         payload = {
-            "provider": "keycloak",
+            "provider": "oidc",
             "code": "bad_code",
             "redirect_uri": "http://localhost/kc",
             "state": "mock_state",

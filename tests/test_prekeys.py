@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import os
 
@@ -221,3 +222,124 @@ async def test_rekey_rewraps_prekey_private_keys(
     assert res.status_code == 200
     assert res.json()["ciphertext_b64"] == "new-ct"
     assert res.json()["version"] == 2
+
+
+async def _create_identity(client: AsyncClient, cookies: dict[str, str]) -> None:
+    identity_payload = {
+        "identity_version": 1,
+        "signing_public_key_b64": "mock_signing_pk",
+        "key_agreement_public_key_b64": "mock_key_agreement_pk",
+        "private_keys_wrapped_by_master": {
+            "ciphertext_b64": "mock_ciphertext",
+            "alg": "XChaCha20-Poly1305",
+            "nonce_b64": "mock_nonce",
+            "version": 1,
+        },
+        "device_label": "test",
+    }
+    res = await client.put(
+        "/api/v1/me/crypto-identity", json=identity_payload, cookies=cookies
+    )
+    assert res.status_code == 200
+
+
+async def _upload_prekeys(
+    client: AsyncClient, cookies: dict[str, str], ids: list[int]
+) -> None:
+    payload = {
+        "identity_version": 1,
+        "prekeys": [
+            {"prekey_id": i, "public_key_b64": f"pk{i}", "signature_b64": f"sig{i}"}
+            for i in ids
+        ],
+    }
+    res = await client.post("/api/v1/me/prekeys", json=payload, cookies=cookies)
+    assert res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_upload_requires_crypto_identity(
+    client: AsyncClient, auth_cookies: dict[str, str]
+):
+    """Prekeys cannot be uploaded before the crypto identity exists."""
+    payload = {
+        "identity_version": 1,
+        "prekeys": [{"prekey_id": 1, "public_key_b64": "pk", "signature_b64": "sig"}],
+    }
+    res = await client.post("/api/v1/me/prekeys", json=payload, cookies=auth_cookies)
+    assert res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_stale_identity_version(
+    client: AsyncClient, auth_cookies: dict[str, str]
+):
+    await _create_identity(client, auth_cookies)
+    payload = {
+        "identity_version": 2,
+        "prekeys": [{"prekey_id": 1, "public_key_b64": "pk", "signature_b64": "sig"}],
+    }
+    res = await client.post("/api/v1/me/prekeys", json=payload, cookies=auth_cookies)
+    assert res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_claim_marks_prekey_claimed_and_decrements(
+    client: AsyncClient, auth_cookies: dict[str, str]
+):
+    await _create_identity(client, auth_cookies)
+    await _upload_prekeys(client, auth_cookies, [1, 2])
+
+    me = (await client.get("/api/v1/me", cookies=auth_cookies)).json()
+    res = await client.post(
+        "/api/v1/prekeys/claim",
+        json={"user_id": me["user_id"]},
+        cookies=auth_cookies,
+    )
+    assert res.status_code == 200
+    first_id = res.json()["one_time_prekey"]["prekey_id"]
+    assert first_id in (1, 2)
+
+    status = await client.get("/api/v1/me/prekeys/status", cookies=auth_cookies)
+    assert status.json()["remaining_one_time_prekeys"] == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_claims_do_not_return_the_same_prekey(
+    client: AsyncClient, auth_cookies: dict[str, str]
+):
+    await _create_identity(client, auth_cookies)
+    await _upload_prekeys(client, auth_cookies, [1, 2])
+
+    me = (await client.get("/api/v1/me", cookies=auth_cookies)).json()
+    payload = {"user_id": me["user_id"]}
+    responses = await asyncio.gather(
+        client.post("/api/v1/prekeys/claim", json=payload, cookies=auth_cookies),
+        client.post("/api/v1/prekeys/claim", json=payload, cookies=auth_cookies),
+    )
+    assert [r.status_code for r in responses] == [200, 200]
+    ids = [r.json()["one_time_prekey"]["prekey_id"] for r in responses]
+    assert len(set(ids)) == 2
+
+
+@pytest.mark.asyncio
+async def test_claim_is_rate_limited_per_target(
+    client: AsyncClient, auth_cookies: dict[str, str]
+):
+    """A single account cannot drain a target's whole prekey pool."""
+    await _create_identity(client, auth_cookies)
+    await _upload_prekeys(client, auth_cookies, list(range(1, 26)))
+
+    me = (await client.get("/api/v1/me", cookies=auth_cookies)).json()
+    payload = {"user_id": me["user_id"]}
+
+    for _ in range(20):
+        res = await client.post(
+            "/api/v1/prekeys/claim", json=payload, cookies=auth_cookies
+        )
+        assert res.status_code == 200
+
+    res = await client.post(
+        "/api/v1/prekeys/claim", json=payload, cookies=auth_cookies
+    )
+    assert res.status_code == 429

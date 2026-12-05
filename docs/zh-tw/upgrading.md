@@ -13,6 +13,41 @@
    會無法通過 HMAC 驗證。
 5. 若尚未設定，補上 S3 bucket CORS 與 `TELEGRAM_WEBHOOK_SECRET`。
 
+## Prekey / handshake 強化（revision `d2e3f4a5b6c7`）
+
+這次升級包含以下 schema 變更：
+
+- `prekeys.claimed_at` 與 `(user_id, prekey_id)` 唯一約束；
+- `(user_id, claimed_by)` 複合索引；
+- `crypto_identities.user_id` 與
+  `friend_secrets (user_id, friend_user_id)` 唯一約束；
+- `handshake_messages.recipient_one_time_prekey_id`（handshake-v2 用）。
+
+Migration 會先去除重複資料再加入約束，因此可安全套用在舊資料庫。
+
+```bash
+cd tripper-diary-server
+uv sync --frozen
+alembic upgrade head
+```
+
+新增設定（括號為預設值）：
+
+```dotenv
+TRUST_PROXY_HEADERS=false
+PREKEY_CLAIM_LIMIT_PER_TARGET_PER_HOUR=20
+PREKEY_CLAIM_GLOBAL_LIMIT_PER_TARGET_PER_HOUR=200
+PREKEY_CLAIMED_RETENTION_DAYS=7
+PREKEY_UNCLAIMED_EXPIRY_DAYS=30
+```
+
+- 只有在應用程式位於會覆寫 `X-Forwarded-For` / `X-Real-IP` 的代理後面時，才將
+  `TRUST_PROXY_HEADERS=true`。在這次變更前，這些標頭一律被信任，攻擊者可藉此
+  繞過速率限制。
+- 後端與前端請一起部署。新的 handshake 使用 `handshake-v2`；後端仍接受舊用戶端的
+  `handshake-v1`。升級後請使用者重新整理前端，讓雙方都使用 v2。
+- 不需要重新加密資料；既有的 shared secret 與 handshake 仍然有效。
+
 ## 0.1.0 → 1.0.0
 
 ### 後端
