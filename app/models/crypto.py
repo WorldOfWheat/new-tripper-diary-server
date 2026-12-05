@@ -79,7 +79,9 @@ class PrekeyPrivateKey(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
     prekey_id: Mapped[int] = mapped_column(Integer)
     # Wrapped (XChaCha20-Poly1305) private key envelope fields
     ciphertext_b64: Mapped[str] = mapped_column(Text)

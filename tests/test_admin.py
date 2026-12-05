@@ -13,6 +13,7 @@ from app.models.user import User, MasterKeyVerifier, MasterKeyChallenge, OAuthAc
 from app.models.crypto import (
     CryptoIdentity,
     Prekey,
+    PrekeyPrivateKey,
     HandshakeMessage,
     FriendRequest,
     Friendship,
@@ -242,6 +243,17 @@ async def test_delete_user_with_all_relations(
             signature_b64="sig",
         )
     )
+    # Wrapped prekey private key (separate append-only table)
+    db_session.add(
+        PrekeyPrivateKey(
+            user_id=target_id,
+            prekey_id=1,
+            ciphertext_b64="ct",
+            alg="xchacha20poly1305",
+            nonce_b64="nonce",
+            version=1,
+        )
+    )
     # Handshake message (as sender) — needs a friend_request_id
     fr = FriendRequest(
         from_user_id=target_id,
@@ -332,6 +344,12 @@ async def test_delete_user_with_all_relations(
             assert result.scalar_one_or_none() is None
             result = await db_session.execute(
                 select(Prekey).where(Prekey.user_id == target_id)
+            )
+            assert result.scalar_one_or_none() is None
+            result = await db_session.execute(
+                select(PrekeyPrivateKey).where(
+                    PrekeyPrivateKey.user_id == target_id
+                )
             )
             assert result.scalar_one_or_none() is None
 
