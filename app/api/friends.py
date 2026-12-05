@@ -296,6 +296,71 @@ async def get_pending_ephemeral_key(
     )
 
 
+@router.put(
+    "/requests/{friend_request_id}/ephemeral-key",
+    response_model=StatusOk,
+)
+async def upsert_pending_ephemeral_key(
+    friend_request_id: UUID,
+    request: schemas.UpsertWrappedEphemeralKeyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upload or replace the wrapped ephemeral key for an existing request.
+
+    Used to migrate handshakes that were started before cross-device recovery
+    existed (their private key was local-only), and to retry an upload.
+    """
+    freq = (
+        await db.execute(
+            select(FriendRequest).where(
+                FriendRequest.friend_request_id == friend_request_id,
+                FriendRequest.from_user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not freq or freq.status not in ("pending", "active"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pending handshake not found",
+        )
+
+    wrapped = request.wrapped_ephemeral_private_key
+    row = (
+        await db.execute(
+            select(PendingHandshakeKey).where(
+                PendingHandshakeKey.friend_request_id == friend_request_id,
+                PendingHandshakeKey.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    expires_at = datetime.now(timezone.utc) + PENDING_HANDSHAKE_KEY_TTL
+    if row:
+        row.ciphertext_b64 = wrapped.ciphertext_b64
+        row.alg = wrapped.alg
+        row.nonce_b64 = wrapped.nonce_b64
+        row.aad_b64 = wrapped.aad_b64
+        row.version = wrapped.version
+        row.expires_at = expires_at
+    else:
+        db.add(
+            PendingHandshakeKey(
+                friend_request_id=friend_request_id,
+                user_id=current_user.id,
+                ciphertext_b64=wrapped.ciphertext_b64,
+                alg=wrapped.alg,
+                nonce_b64=wrapped.nonce_b64,
+                aad_b64=wrapped.aad_b64,
+                version=wrapped.version,
+                expires_at=expires_at,
+            )
+        )
+
+    await db.commit()
+    return StatusOk()
+
+
 @router.delete(
     "/requests/{friend_request_id}/ephemeral-key",
     response_model=StatusOk,

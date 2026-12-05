@@ -20,8 +20,9 @@ versioning.
   ephemeral private key wrapped by the Master Key; `pending_handshake_keys` rows
   are deleted on completion, rejection, friendship removal, or a 30-day TTL.
   New endpoints: `GET /friends/requests/outgoing`,
-  `GET|DELETE /friends/requests/{id}/ephemeral-key`. Re-key now re-wraps these
-  keys too (Alembic revision `b3c4d5e6f7a8`).
+  `GET|PUT|DELETE /friends/requests/{id}/ephemeral-key`. The `PUT` path lets
+  clients upload a wrapped key for a legacy request or retry a failed upload.
+  Re-key now re-wraps these keys too (Alembic revision `b3c4d5e6f7a8`).
 
 ### Security
 

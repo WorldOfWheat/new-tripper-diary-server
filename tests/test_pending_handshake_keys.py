@@ -282,6 +282,68 @@ async def test_rekey_rewraps_pending_handshake_key(
 
 
 @pytest.mark.asyncio
+async def test_put_ephemeral_key_creates_and_updates(
+    client: AsyncClient, auth_cookies, test_user, db_session
+):
+    """Legacy/local-only handshakes can upload their wrapped key later."""
+    friend, friend_cookies = await _make_friend(db_session)
+    res = await _send_request(client, auth_cookies, friend.id, wrapped=None)
+    request_id = res.json()["friend_request_id"]
+
+    res = await client.get(
+        f"/api/v1/friends/requests/{request_id}/ephemeral-key",
+        cookies=auth_cookies,
+    )
+    assert res.status_code == 404
+
+    payload = {"wrapped_ephemeral_private_key": WRAPPED_KEY}
+    res = await client.put(
+        f"/api/v1/friends/requests/{request_id}/ephemeral-key",
+        json=payload,
+        cookies=auth_cookies,
+    )
+    assert res.status_code == 200
+
+    res = await client.get(
+        f"/api/v1/friends/requests/{request_id}/ephemeral-key",
+        cookies=auth_cookies,
+    )
+    assert res.status_code == 200
+    assert res.json()["wrapped_ephemeral_private_key"]["ciphertext_b64"] == (
+        "wrapped-ek"
+    )
+
+    updated = {
+        "ciphertext_b64": "updated-ek",
+        "alg": "XChaCha20-Poly1305",
+        "nonce_b64": "updated-nonce",
+        "version": 2,
+    }
+    res = await client.put(
+        f"/api/v1/friends/requests/{request_id}/ephemeral-key",
+        json={"wrapped_ephemeral_private_key": updated},
+        cookies=auth_cookies,
+    )
+    assert res.status_code == 200
+
+    res = await client.get(
+        f"/api/v1/friends/requests/{request_id}/ephemeral-key",
+        cookies=auth_cookies,
+    )
+    assert res.json()["wrapped_ephemeral_private_key"]["ciphertext_b64"] == (
+        "updated-ek"
+    )
+
+    # The responder cannot upload or replace the initiator's key.
+    res = await client.put(
+        f"/api/v1/friends/requests/{request_id}/ephemeral-key",
+        json={"wrapped_ephemeral_private_key": updated},
+        cookies=friend_cookies,
+    )
+    assert res.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_create_request_without_wrapped_key_still_works(
     client: AsyncClient, auth_cookies, test_user, db_session
 ):

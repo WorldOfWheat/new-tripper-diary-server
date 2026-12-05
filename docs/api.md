@@ -216,6 +216,7 @@ the server cannot re-wrap a master-key-wrapped key.
 | GET | `/friends/requests/{id}/handshake-messages` | user | Fetch relayed handshake messages (participants only) |
 | POST | `/friends/requests/{id}/handshake-messages` | user | Post a handshake message (participants only) |
 | GET | `/friends/requests/{id}/ephemeral-key` | user | Fetch the initiator's wrapped pending ephemeral key (initiator only) |
+| PUT | `/friends/requests/{id}/ephemeral-key` | user | Upload or replace the wrapped ephemeral key (initiator only; used for legacy/retry) |
 | DELETE | `/friends/requests/{id}/ephemeral-key` | user | Delete the wrapped ephemeral key after completing the handshake (initiator only) |
 | DELETE | `/friends/{friendship_id}` | user | Remove a friend |
 
@@ -232,9 +233,12 @@ Handshake messages carry `type` (`handshake-v3`),
 - The initiator may upload `wrapped_ephemeral_private_key` (a `CipherEnvelope`
   wrapped with the Master Key) when creating a request. The server stores it in
   `pending_handshake_keys` for 30 days so the initiator can complete the
-  handshake on another device. It is deleted when the initiator completes the
-  handshake, when the recipient rejects the request, when the friendship is
-  removed, or when the TTL expires. Only the initiator can fetch it.
+  handshake on another device. A client that started a request before this
+  feature existed can upload its wrapped key later with
+  `PUT /friends/requests/{id}/ephemeral-key`. It is deleted when the initiator
+  completes the handshake, when the recipient rejects the request, when the
+  friendship is removed, or when the TTL expires. Only the initiator can fetch
+  it.
 
 ## Friend secrets — `/friend-secrets`
 

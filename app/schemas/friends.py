@@ -60,6 +60,10 @@ class WrappedEphemeralKeyResponse(BaseModel):
     wrapped_ephemeral_private_key: CipherEnvelope
 
 
+class UpsertWrappedEphemeralKeyRequest(BaseModel):
+    wrapped_ephemeral_private_key: CipherEnvelope
+
+
 class StoredHandshakeMessage(BaseModel):
     # Read path tolerates legacy `handshake-v1` / `handshake-v2` rows so old
     # pending requests do not break listing. New writes still require v3.

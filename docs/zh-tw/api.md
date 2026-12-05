@@ -207,6 +207,7 @@
 | GET | `/friends/requests/{id}/handshake-messages` | 使用者 | 取得轉送的 handshake 訊息（僅限參與者） |
 | POST | `/friends/requests/{id}/handshake-messages` | 使用者 | 張貼 handshake 訊息（僅限參與者） |
 | GET | `/friends/requests/{id}/ephemeral-key` | 使用者 | 取得發起方包裝後的 pending 臨時私鑰（僅限發起方） |
+| PUT | `/friends/requests/{id}/ephemeral-key` | 使用者 | 上傳或替換包裝臨時私鑰（僅限發起方；供 legacy／重試） |
 | DELETE | `/friends/requests/{id}/ephemeral-key` | 使用者 | 完成交握後刪除包裝臨時私鑰（僅限發起方） |
 | DELETE | `/friends/{friendship_id}` | 使用者 | 移除朋友 |
 
@@ -221,8 +222,9 @@ Handshake 訊息包含 `type`（`handshake-v3`）、`sender_identity_version`、
   避免洩漏邀請是否存在。
 - 發起方可在建立邀請時附上 `wrapped_ephemeral_private_key`（以 Master Key
   包裝的 `CipherEnvelope`）。伺服器將其存進 `pending_handshake_keys`，保留
-  30 天，讓發起方能在其他裝置完成交握。完成交握、對方拒絕、移除朋友或
-  TTL 到期時會刪除；只有發起方能取得。
+  30 天，讓發起方能在其他裝置完成交握。若邀請是在此功能之前建立，用戶端可用
+  `PUT /friends/requests/{id}/ephemeral-key` 補上包裝金鑰。完成交握、對方拒絕、
+  移除朋友或 TTL 到期時會刪除；只有發起方能取得。
 
 ## 朋友共享密鑰 — `/friend-secrets`
 
