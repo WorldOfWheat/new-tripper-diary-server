@@ -8,8 +8,6 @@ from app.db.database import get_db
 from app.models.user import User, MasterKeyVerifier, MasterKeyChallenge
 from app.models.crypto import (
     CryptoIdentity,
-    Prekey,
-    PrekeyPrivateKey,
     FriendRequest,
     HandshakeMessage,
     Friendship,
@@ -298,21 +296,6 @@ async def delete_user(
     )
     for item in result.scalars().all():
         await db.delete(item)
-
-    # Prekeys (as owner, and clear claimed_by references)
-    result = await db.execute(select(Prekey).where(Prekey.user_id == user_id))
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Clear claimed_by references on prekeys claimed by this user
-    await db.execute(delete(Prekey).where(Prekey.claimed_by == user_id))
-
-    # Wrapped prekey private keys (append-only table, not covered by the
-    # CryptoIdentity/Prekey deletes above). Delete immediately so the rows are
-    # gone before the final `DELETE FROM users` flush.
-    await db.execute(
-        delete(PrekeyPrivateKey).where(PrekeyPrivateKey.user_id == user_id)
-    )
 
     # Friend requests (as from or to)
     result = await db.execute(

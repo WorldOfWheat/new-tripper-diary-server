@@ -49,7 +49,7 @@
 | `tests/test_passkey.py` | WebAuthn 註冊/登入、credential 列出/改名/刪除 |
 | `tests/test_me*.py` | 個人資料、master-key 驗證/verifier/變更、re-key、登入紀錄、Telegram 連結 |
 | `tests/test_deps.py` | Token 解析、IP 解析、認證依賴邊界案例 |
-| `tests/test_prekeys.py` | Prekey 上傳/領取、只追加私鑰、re-key 重新包裝 |
+| `tests/test_friends_and_shares.py` | 身分查詢、`handshake-v3` 轉送、好友接受、日記分享 |
 | `tests/test_entries*.py` | CRUD、cursor 分頁、篩選、日期、公開/朋友列表、share key |
 | `tests/test_objects*.py` | Presign 上傳/commit/下載、授權矩陣 |
 | `tests/test_friends*.py`、`test_friend_key_api.py` | 搜尋、邀請、handshake、安全碼、簽章 |

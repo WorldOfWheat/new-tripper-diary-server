@@ -8,8 +8,8 @@
 ## Overview
 
 The backend is a stateless FastAPI application. It is intentionally **crypto-blind**:
-every field that could reveal diary content, identity private keys, prekeys,
-shared secrets, or entry keys reaches the server already encrypted by the client.
+every field that could reveal diary content, identity private keys, shared
+secrets, or entry keys reaches the server already encrypted by the client.
 The server stores envelopes (ciphertext + algorithm + nonce + optional AAD +
 version) and never holds the Master Key.
 
@@ -65,10 +65,8 @@ that raise an explicit `{"error": {...}}` dict keep their code.
 4. On shutdown, cancels the cleanup task.
 
 The cleanup task deletes expired `master_key_challenges`, expired/revoked
-`refresh_tokens`, expired `telegram_link_codes`, trims `login_records` to the
-most recent 200 per user, drops claimed prekeys after
-`PREKEY_CLAIMED_RETENTION_DAYS`, and drops never-claimed prekeys after
-`PREKEY_UNCLAIMED_EXPIRY_DAYS`.
+`refresh_tokens`, expired `telegram_link_codes`, and trims `login_records` to the
+most recent 200 per user.
 
 ## Layers
 
@@ -96,7 +94,6 @@ erDiagram
     users ||--o{ refresh_tokens : "issues"
     users ||--o{ login_records : "produces"
     users ||--o{ crypto_identities : "publishes"
-    users ||--o{ prekeys : "uploads"
     users ||--o{ friend_secrets : "wraps"
     users ||--o{ entries : "owns"
     users ||--o{ friend_requests : "sends/receives"
@@ -123,8 +120,6 @@ erDiagram
 | Table | Purpose |
 | ----- | ------- |
 | `crypto_identities` | `identity_version`, plaintext Ed25519/X25519 **public** keys, and the master-key-wrapped private-key bundle |
-| `prekeys` | Public one-time prekey + signature, `claimed_by`, `claimed_at`; unique `(user_id, prekey_id)` |
-| `prekey_private_keys` | Append-only, individually wrapped prekey private keys (unique per `user_id, prekey_id`) |
 | `friend_secrets` | Shared secrets wrapped by the owner's Master Key (survive IndexedDB clears) |
 
 ### Entries, objects & sharing
@@ -140,23 +135,22 @@ erDiagram
 | Table | Purpose |
 | ----- | ------- |
 | `friend_requests` | `pending` / `active` / `rejected` / `cancelled` |
-| `handshake_messages` | Relayed handshake payload (`handshake-v1`/`handshake-v2`, ephemeral public key, wrapped payload, signature, signed-prekey id, optional one-time-prekey id) |
+| `handshake_messages` | Relayed handshake payload (`handshake-v3`: sender identity version, ephemeral public key, optional wrapped reply payload, signature) |
 | `friendships` | Accepted pair (`user1_id`, `user2_id`) |
 
 ## Encryption model in one paragraph
 
 The client derives a **Master Key** from the user's master password with
 Argon2id and uses it to wrap all private keys (Ed25519 signing, X25519 key
-agreement, prekey private keys). Public keys and wrapped private bundles are
-stored server-side. Each diary entry gets a random symmetric **entry key**, which
-wraps the payload; the entry key itself is wrapped by the Master Key (for the
-owner) or by a per-friend shared secret (for shares). Friend handshakes are
-X3DH-style: the sender claims a signed-prekey slot and an optional one-time
-prekey slot, verifies both Ed25519 prekey signatures, performs DH, signs a full
-transcript (identities, prekey ids, ephemeral key, payload cipher) with its
-Ed25519 identity key, and relays ciphertext through the server. The KDF is
-domain-separated (`F`) and binds both identities and prekey ids. Safety codes are
-derived client-side from both identity keys and the shared secret.
+agreement). Public keys and wrapped private bundles are stored server-side. Each
+diary entry gets a random symmetric **entry key**, which wraps the payload; the
+entry key itself is wrapped by the Master Key (for the owner) or by a per-friend
+shared secret (for shares). Friend handshakes are interactive (`handshake-v3`):
+the initiator sends an ephemeral key and a signed transcript, the responder
+verifies it, replies with its own ephemeral key, derives a triple-DH shared
+secret, and signs the response transcript. There are no prekeys. The KDF is
+domain-separated and binds both identities and both ephemeral keys. Safety codes
+are derived client-side from both identity keys and the shared secret.
 
 The current client keeps a long-lived per-friend shared secret and does not
 implement a Double Ratchet; a leaked shared secret or Master Key exposes past
@@ -165,7 +159,7 @@ crypto design.
 
 Because the server only relays ciphertext, a malicious server is limited to
 denial of service, metadata analysis, and key substitution — the latter is what
-prekey-signature verification and safety-code comparison detect.
+handshake signature verification and safety-code comparison detect.
 
 ## Configuration
 

@@ -100,8 +100,7 @@
 | `/me/telegram`、`/me` | 20 / 60 |
 | `/telegram`（webhook） | 300 |
 | `/admin` | 30 |
-| `/prekeys/claim` | 30 |
-| `/entries`、`/objects`、`/friends`、`/prekeys`、`/shares` | 60 |
+| `/entries`、`/objects`、`/friends`、`/identity`、`/shares` | 60 |
 | 其他 `/api/v1` 路徑 | 120 |
 
 只有在 `TRUST_PROXY_HEADERS=true` 時才會信任 `X-Forwarded-For` 與 `X-Real-IP`。
@@ -149,41 +148,21 @@
 | GET | `/me/master-key/challenge` | 使用者 | 簽發短期 challenge 以證明 Master Key |
 | POST | `/me/master-key/verify` | 使用者 | 驗證 Master Key 證明 |
 | POST | `/me/master-key/verifier` | 使用者 | 建立/更新 Argon2id verifier（KDF 參數、salt、verifier） |
-| POST | `/me/re-key` | 使用者 | 變更 Master Key：在同一交易中重新包裝身分與 prekey 私鑰 |
+| POST | `/me/re-key` | 使用者 | 變更 Master Key：在同一交易中重新包裝身分、entry key 與朋友共享密鑰 |
 | GET | `/me/crypto-identity` | 使用者 | 公開身分金鑰 + 包裝後的私鑰 bundle |
 | PUT | `/me/crypto-identity` | 使用者 | 建立/更新身分（版本化，公鑰為明文） |
 | POST | `/me/telegram/request-link` | 使用者 | 建立一次性連結碼（bot 未設定時回 503） |
 | GET | `/me/telegram/status` | 使用者 | 連結狀態 / chat id |
 | POST | `/me/telegram/unlink` | 使用者 | 解除 Telegram 連結 |
 
-## Prekeys
+## 身分 — `/identity`
 
 | Method | Path | Auth | 說明 |
 | ------ | ---- | ---- | ---- |
-| POST | `/me/prekeys` | 使用者 | 上傳公開 prekey（id、公鑰、簽章） |
-| GET | `/me/prekeys/status` | 使用者 | 剩餘/未領取的 prekey 數量 |
-| GET | `/prekeys/identity/{user_id}` | 使用者 | 取得使用者的公開身分（僅供預覽；不要把預覽 prekey 用於 handshake） |
-| POST | `/prekeys/claim` | 使用者 | 原子地領取目標使用者的一個未領取 prekey |
-| POST | `/me/prekey-private-keys` | 使用者 | **只追加**上傳包裝後的 prekey 私鑰（`ON CONFLICT DO NOTHING`） |
-| GET | `/me/prekey-private-keys` | 使用者 | 列出所有包裝後的 prekey 私鑰（支援 re-key） |
-| GET | `/me/prekey-private-keys/{prekey_id}` | 使用者 | 取得單一包裝後的 prekey 私鑰 |
+| GET | `/identity/{user_id}` | 使用者 | 取得使用者的公開身分：`identity_version`、Ed25519 簽章公鑰、X25519 協議公鑰、顯示名稱 |
 
-強化規則：
-
-- `POST /me/prekeys` 要求已存在 `crypto_identity`，且上傳的 `identity_version`
-  必須相符。單一批次上限 200 把。`(user_id, prekey_id)` 有唯一約束，寫入使用
-  `ON CONFLICT DO NOTHING`，因此重複 id 與並行補充都是冪等的。
-- `POST /prekeys/claim` 先選候選，再執行條件式
-  `UPDATE ... WHERE claimed_by IS NULL`。若被其他請求搶先，會重試下一個候選，因此
-  兩個呼叫者不會拿到同一把 prekey。已領取的資料列會記錄 `claimed_at`。
-- 領取上限為每個 `(claimer, target)` 每小時
-  `PREKEY_CLAIM_LIMIT_PER_TARGET_PER_HOUR`，以及每個 target 每小時
-  `PREKEY_CLAIM_GLOBAL_LIMIT_PER_TARGET_PER_HOUR`。超過時回傳 `429`，錯誤碼為
-  `prekey_claim_limit`。這可避免單一帳號耗盡他人 pool、迫使對方降級。
-- 清理會依 `PREKEY_CLAIMED_RETENTION_DAYS` 刪除已領取的 prekey，並依
-  `PREKEY_UNCLAIMED_EXPIRY_DAYS` 刪除未領取的 prekey。
-
-只追加語意代表狀態過期的裝置永遠不會覆蓋另一台裝置的 prekey 私鑰。
+互動式 handshake 設計沒有 prekey。用戶端取得對方的這筆身分後，透過
+`/friends/requests/{id}/handshake-messages` 交換 ephemeral 金鑰。
 
 ## 物件 / S3 — `/objects`
 
@@ -228,14 +207,10 @@
 | POST | `/friends/requests/{id}/handshake-messages` | 使用者 | 張貼 handshake 訊息（僅限參與者） |
 | DELETE | `/friends/{friendship_id}` | 使用者 | 移除朋友 |
 
-Handshake 訊息包含 `type`（`handshake-v1` 或 `handshake-v2`）、
-`sender_identity_version`、`sender_ephemeral_public_key_b64`、包裝後的
-`payload_cipher`，以及 Ed25519 `signature_b64`。
+Handshake 訊息包含 `type`（`handshake-v3`）、`sender_identity_version`、
+`sender_ephemeral_public_key_b64`、可選的包裝 `payload_cipher`（只有回覆方會有），
+以及 Ed25519 `signature_b64`。
 
-- `recipient_prekey_id` 在 v2 是 signed-prekey 槽位，在 v1 則是單一 prekey。
-  `recipient_one_time_prekey_id` 是 v2 的可選 one-time-prekey 槽位。
-- 當這些 id 存在時，`POST /friends/requests` 會驗證每把 prekey 都屬於收件者、
-  且由發送者領取，並確認 `using_prekey.prekey_id` 與 `recipient_prekey_id` 一致。
 - 伺服器原樣轉送密碼學 payload，無法驗證 transcript 簽章；用戶端必須自行驗證。
 - 同一對使用者若有 pending/active 邀請，再次建立會回 `409`。
   對非 pending 的邀請做 `accept`/`reject` 也會回 `409`。

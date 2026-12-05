@@ -8,7 +8,7 @@ from app.schemas import friends as schemas
 from app.schemas.core import StatusOk, UserSummary
 from app.db.database import get_db
 from app.models.user import User
-from app.models.crypto import FriendRequest, HandshakeMessage, Friendship, Prekey
+from app.models.crypto import FriendRequest, HandshakeMessage, Friendship
 from app.api.deps import get_current_user
 
 from pydantic import BaseModel, field_validator
@@ -36,20 +36,6 @@ class SearchUsersRequest(BaseModel):
 
 class SearchUsersResponse(BaseModel):
     users: list[UserSummary]
-
-
-async def _get_prekey_for_recipient(
-    db: AsyncSession, *, owner_id: UUID, prekey_id: int, claimer_id: UUID
-) -> Prekey | None:
-    """Return `prekey_id` if it belongs to `owner_id` and was claimed by `claimer_id`."""
-    result = await db.execute(
-        select(Prekey).where(
-            Prekey.user_id == owner_id,
-            Prekey.prekey_id == prekey_id,
-            Prekey.claimed_by == claimer_id,
-        )
-    )
-    return result.scalar_one_or_none()
 
 
 @router.post("/requests", response_model=schemas.CreateFriendRequestResponse)
@@ -101,65 +87,26 @@ async def create_friend_request(
 
     hs = request.handshake_message
 
-    # When the handshake names prekeys, they must actually belong to the
-    # recipient and must have been claimed by the sender. This prevents arbitrary
-    # prekey ids and makes the "recipient_prekey_id" field trustworthy enough for
-    # the receiver's lookup.
-    if hs.recipient_prekey_id is not None:
-        if request.using_prekey.prekey_id != hs.recipient_prekey_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="using_prekey.prekey_id must match handshake_message.recipient_prekey_id.",
-            )
-        signed_prekey = await _get_prekey_for_recipient(
-            db,
-            owner_id=request.to_user_id,
-            prekey_id=hs.recipient_prekey_id,
-            claimer_id=current_user.id,
-        )
-        if not signed_prekey:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="recipient_prekey_id does not belong to the recipient or was not claimed by you.",
-            )
-
-    if hs.recipient_one_time_prekey_id is not None:
-        if hs.recipient_one_time_prekey_id == hs.recipient_prekey_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="The signed-prekey and one-time-prekey ids must differ.",
-            )
-        one_time = await _get_prekey_for_recipient(
-            db,
-            owner_id=request.to_user_id,
-            prekey_id=hs.recipient_one_time_prekey_id,
-            claimer_id=current_user.id,
-        )
-        if not one_time:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="recipient_one_time_prekey_id does not belong to the recipient or was not claimed by you.",
-            )
-
     freq = FriendRequest(
         from_user_id=current_user.id, to_user_id=request.to_user_id, status="pending"
     )
     db.add(freq)
     await db.flush()
 
+    # The initial request never carries a payload: the shared secret does not
+    # exist until the responder replies. Ignore any payload the client sends so
+    # the receiver can always identify the initial message by its null payload.
     msg = HandshakeMessage(
         friend_request_id=freq.friend_request_id,
         sender_id=current_user.id,
         type=hs.type,
         sender_identity_version=hs.sender_identity_version,
-        recipient_prekey_id=hs.recipient_prekey_id,
-        recipient_one_time_prekey_id=hs.recipient_one_time_prekey_id,
         sender_ephemeral_public_key_b64=hs.sender_ephemeral_public_key_b64,
-        payload_ciphertext=hs.payload_cipher.ciphertext_b64,
-        payload_alg=hs.payload_cipher.alg,
-        payload_nonce=hs.payload_cipher.nonce_b64,
-        payload_aad=hs.payload_cipher.aad_b64,
-        payload_version=hs.payload_cipher.version,
+        payload_ciphertext=None,
+        payload_alg=None,
+        payload_nonce=None,
+        payload_aad=None,
+        payload_version=None,
         signature_b64=hs.signature_b64,
     )
     db.add(msg)
@@ -261,18 +208,20 @@ async def list_handshake_messages(
             schemas.HandshakeMessageItem(
                 message_id=msg.message_id,
                 direction=direction,
-                handshake_message=schemas.FriendHandshakeMessage(
+                handshake_message=schemas.StoredHandshakeMessage(
                     type=msg.type,
                     sender_identity_version=msg.sender_identity_version,
-                    recipient_prekey_id=msg.recipient_prekey_id,
-                    recipient_one_time_prekey_id=msg.recipient_one_time_prekey_id,
                     sender_ephemeral_public_key_b64=msg.sender_ephemeral_public_key_b64,
-                    payload_cipher=schemas.CipherEnvelope(
-                        ciphertext_b64=msg.payload_ciphertext,
-                        alg=msg.payload_alg,
-                        nonce_b64=msg.payload_nonce,
-                        aad_b64=msg.payload_aad,
-                        version=msg.payload_version,
+                    payload_cipher=(
+                        schemas.CipherEnvelope(
+                            ciphertext_b64=msg.payload_ciphertext,
+                            alg=msg.payload_alg,
+                            nonce_b64=msg.payload_nonce,
+                            aad_b64=msg.payload_aad,
+                            version=msg.payload_version,
+                        )
+                        if msg.payload_ciphertext is not None
+                        else None
                     ),
                     signature_b64=msg.signature_b64,
                 ),
@@ -299,19 +248,18 @@ async def post_handshake_message(
     )
 
     hs = request.handshake_message
+    payload = hs.payload_cipher
     msg = HandshakeMessage(
         friend_request_id=friend_request_id,
         sender_id=current_user.id,
         type=hs.type,
         sender_identity_version=hs.sender_identity_version,
-        recipient_prekey_id=hs.recipient_prekey_id,
-        recipient_one_time_prekey_id=hs.recipient_one_time_prekey_id,
         sender_ephemeral_public_key_b64=hs.sender_ephemeral_public_key_b64,
-        payload_ciphertext=hs.payload_cipher.ciphertext_b64,
-        payload_alg=hs.payload_cipher.alg,
-        payload_nonce=hs.payload_cipher.nonce_b64,
-        payload_aad=hs.payload_cipher.aad_b64,
-        payload_version=hs.payload_cipher.version,
+        payload_ciphertext=payload.ciphertext_b64 if payload else None,
+        payload_alg=payload.alg if payload else None,
+        payload_nonce=payload.nonce_b64 if payload else None,
+        payload_aad=payload.aad_b64 if payload else None,
+        payload_version=payload.version if payload else None,
         signature_b64=hs.signature_b64,
     )
     db.add(msg)

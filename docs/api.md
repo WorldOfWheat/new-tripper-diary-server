@@ -105,8 +105,7 @@ Sliding window, per client IP **and** path prefix (1-minute windows):
 | `/me/telegram`, `/me` | 20 / 60 |
 | `/telegram` (webhook) | 300 |
 | `/admin` | 30 |
-| `/prekeys/claim` | 30 |
-| `/entries`, `/objects`, `/friends`, `/prekeys`, `/shares` | 60 |
+| `/entries`, `/objects`, `/friends`, `/identity`, `/shares` | 60 |
 | anything else under `/api/v1` | 120 |
 
 `X-Forwarded-For` and `X-Real-IP` are only trusted when
@@ -155,45 +154,22 @@ login paths, rendered in the user's stored `locale`.
 | GET | `/me/master-key/challenge` | user | Issue a short-lived challenge for master-key proof |
 | POST | `/me/master-key/verify` | user | Verify proof of the Master Key |
 | POST | `/me/master-key/verifier` | user | Create/update the Argon2id verifier (KDF params, salt, verifier) |
-| POST | `/me/re-key` | user | Change Master Key: re-wrap identity + prekey private keys in one transaction |
+| POST | `/me/re-key` | user | Change Master Key: re-wrap identity, entry keys, and friend secrets in one transaction |
 | GET | `/me/crypto-identity` | user | Public identity keys + wrapped private bundle |
 | PUT | `/me/crypto-identity` | user | Upsert identity (versioned, public keys plaintext) |
 | POST | `/me/telegram/request-link` | user | Create a one-time link code (503 if bot unconfigured) |
 | GET | `/me/telegram/status` | user | Link status / chat id |
 | POST | `/me/telegram/unlink` | user | Unlink Telegram |
 
-## Prekeys
+## Identity — `/identity`
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
-| POST | `/me/prekeys` | user | Upload public prekeys (id, public key, signature) |
-| GET | `/me/prekeys/status` | user | Remaining/unclaimed prekey counts |
-| GET | `/prekeys/identity/{user_id}` | user | Fetch a user's public identity (preview only; do not use the preview prekey in a handshake) |
-| POST | `/prekeys/claim` | user | Atomically claim one unclaimed prekey of a target user |
-| POST | `/me/prekey-private-keys` | user | **Append-only** upload of wrapped prekey private keys (`ON CONFLICT DO NOTHING`) |
-| GET | `/me/prekey-private-keys` | user | List all wrapped prekey private keys (re-key support) |
-| GET | `/me/prekey-private-keys/{prekey_id}` | user | Fetch one wrapped prekey private key |
+| GET | `/identity/{user_id}` | user | Fetch a user's public identity: `identity_version`, Ed25519 signing key, X25519 agreement key, display name |
 
-Hardening rules:
-
-- `POST /me/prekeys` requires an existing `crypto_identity` whose
-  `identity_version` matches the upload. Batches are capped at 200 keys.
-  `(user_id, prekey_id)` is unique and inserts use `ON CONFLICT DO NOTHING`, so
-  duplicate ids and concurrent refills are idempotent.
-- `POST /prekeys/claim` selects a candidate and then performs a conditional
-  `UPDATE ... WHERE claimed_by IS NULL`. If another request won the race the
-  endpoint retries with the next candidate, so two callers never receive the same
-  prekey. Claimed rows record `claimed_at`.
-- Claims are limited to
-  `PREKEY_CLAIM_LIMIT_PER_TARGET_PER_HOUR` per `(claimer, target)` and
-  `PREKEY_CLAIM_GLOBAL_LIMIT_PER_TARGET_PER_HOUR` per target. Exceeding a limit
-  returns `429` with `error.code = prekey_claim_limit`. This stops one account
-  from draining another user's pool and forcing a weaker handshake.
-- Cleanup deletes claimed prekeys after `PREKEY_CLAIMED_RETENTION_DAYS` and
-  unclaimed prekeys after `PREKEY_UNCLAIMED_EXPIRY_DAYS`.
-
-Append-only semantics mean a stale device can never clobber another device's
-prekey private keys.
+There are no prekeys in the interactive handshake design. The client fetches this
+record for the other party, then exchanges ephemeral keys through
+`/friends/requests/{id}/handshake-messages`.
 
 ## Objects / S3 — `/objects`
 
@@ -240,15 +216,10 @@ the server cannot re-wrap a master-key-wrapped key.
 | POST | `/friends/requests/{id}/handshake-messages` | user | Post a handshake message (participants only) |
 | DELETE | `/friends/{friendship_id}` | user | Remove a friend |
 
-Handshake messages carry `type` (`handshake-v1` or `handshake-v2`),
-`sender_identity_version`, `sender_ephemeral_public_key_b64`, wrapped
-`payload_cipher`, and an Ed25519 `signature_b64`.
+Handshake messages carry `type` (`handshake-v3`),
+`sender_identity_version`, `sender_ephemeral_public_key_b64`, an optional wrapped
+`payload_cipher` (the responder's reply only), and an Ed25519 `signature_b64`.
 
-- `recipient_prekey_id` is the signed-prekey slot in v2 and the single prekey in
-  v1. `recipient_one_time_prekey_id` is the optional one-time-prekey slot in v2.
-- When these ids are present, `POST /friends/requests` verifies that each prekey
-  belongs to the recipient and was claimed by the sender, and that
-  `using_prekey.prekey_id` matches `recipient_prekey_id`.
 - The server relays the cryptographic payload verbatim; it cannot verify the
   transcript signature. Clients must do that.
 - A duplicate pending/active request between the same pair returns `409`.

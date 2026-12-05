@@ -13,7 +13,22 @@
    會無法通過 HMAC 驗證。
 5. 若尚未設定，補上 S3 bucket CORS 與 `TELEGRAM_WEBHOOK_SECRET`。
 
-## Prekey / handshake 強化（revision `d2e3f4a5b6c7`）
+## 互動式交握 — 移除 prekey（revision `a1b2c3d4e5f6`）
+
+這是破壞性協議變更，後端與前端必須一起部署。
+
+1. 執行 `alembic upgrade head`。此 revision 會刪除 `prekeys` 與
+   `prekey_private_keys` 兩張表、`handshake_messages` 的兩個 prekey id 欄位，
+   並把回覆 payload 欄位改為可為 NULL。
+2. 移除 `PREKEY_*` 環境變數；它們已不再被讀取。
+3. 用戶端必須升級到使用 `handshake-v3` 的版本。既有好友會保留已儲存的共享密鑰，
+   但**升級前建立的 pending 好友邀請必須重新送出**。
+4. `GET /prekeys/identity/{id}`、`/prekeys/claim`、`/me/prekeys*`、
+   `/me/prekey-private-keys*` 已移除；請改用 `GET /identity/{id}`。
+
+回滾會重建 prekey 資料表與欄位，但無法還原已被刪除的 prekey 資料。
+
+## Prekey / handshake 強化（歷史，revision `d2e3f4a5b6c7`）
 
 這次升級包含以下 schema 變更：
 

@@ -8,7 +8,7 @@
 ## 總覽
 
 後端是無狀態的 FastAPI 應用程式，刻意設計成**看不見明文**：任何可能洩漏日記內容、
-身分私鑰、prekey、共享密鑰或日記金鑰的欄位，送到伺服器前都已被用戶端加密。伺服器
+身分私鑰、共享密鑰或日記金鑰的欄位，送到伺服器前都已被用戶端加密。伺服器
 只儲存信封（ciphertext + algorithm + nonce + 選用 AAD + version），從不持有 Master
 Key。
 
@@ -63,9 +63,8 @@ Pydantic 的 `"Value error, "` 前綴。只帶字串的 `HTTPException` detail �
 4. 關閉時取消 cleanup task。
 
 Cleanup task 會刪除過期的 `master_key_challenges`、過期/已撤銷的
-`refresh_tokens`、過期的 `telegram_link_codes`，把 `login_records` 每人精簡到最近
-200 筆，依 `PREKEY_CLAIMED_RETENTION_DAYS` 移除已領取的 prekey，並依
-`PREKEY_UNCLAIMED_EXPIRY_DAYS` 移除從未領取的 prekey。
+`refresh_tokens`、過期的 `telegram_link_codes`，並把 `login_records` 每人精簡到最近
+200 筆。
 
 ## 分層
 
@@ -92,7 +91,6 @@ erDiagram
     users ||--o{ refresh_tokens : "簽發"
     users ||--o{ login_records : "產生"
     users ||--o{ crypto_identities : "發布"
-    users ||--o{ prekeys : "上傳"
     users ||--o{ friend_secrets : "包裝"
     users ||--o{ entries : "擁有"
     users ||--o{ friend_requests : "收送"
@@ -119,8 +117,6 @@ erDiagram
 | 資料表 | 用途 |
 | ------ | ---- |
 | `crypto_identities` | `identity_version`、明文 Ed25519/X25519 **公鑰**，以及以 Master Key 包裝的私鑰 bundle |
-| `prekeys` | 公開的一次性 prekey + 簽章、`claimed_by`、`claimed_at`；`(user_id, prekey_id)` 唯一 |
-| `prekey_private_keys` | 只追加（append-only）、各自包裝的 prekey 私鑰（`user_id, prekey_id` 唯一） |
 | `friend_secrets` | 以擁有者 Master Key 包裝的共享密鑰（可在 IndexedDB 被清除後復原） |
 
 ### 日記、物件與分享
@@ -136,27 +132,26 @@ erDiagram
 | 資料表 | 用途 |
 | ------ | ---- |
 | `friend_requests` | `pending` / `active` / `rejected` / `cancelled` |
-| `handshake_messages` | 轉送的 handshake payload（`handshake-v1`/`handshake-v2`、ephemeral 公鑰、包裝 payload、簽章、signed-prekey id、可選 one-time-prekey id） |
+| `handshake_messages` | 轉送的 handshake payload（`handshake-v3`：sender identity version、ephemeral 公鑰、可選的包裝回覆 payload、簽章） |
 | `friendships` | 已接受的配對（`user1_id`、`user2_id`） |
 
 ## 一段話說明加密模型
 
 用戶端以 Argon2id 從 master password 衍生 **Master Key**，再用它包裝所有私鑰
-（Ed25519 簽章、X25519 金鑰協議、prekey 私鑰）。公鑰與包裝後的私鑰 bundle 存在
-伺服器。每篇日記有隨機的對稱 **entry key** 用來加密 payload；entry key 本身則由
-Master Key 包裝（擁有者）或每位朋友的共享密鑰包裝（分享）。好友 handshake 採
-X3DH 風格：發送者領取 signed-prekey 槽位與可選的 one-time-prekey 槽位、驗證兩把
-prekey 的 Ed25519 簽章、執行 DH、用 Ed25519 身分金鑰簽署完整 transcript（雙方
-身分、prekey id、ephemeral key、payload cipher），再透過伺服器轉送密文。KDF 有
-domain separation（`F`）並綁定雙方身分與 prekey id。安全碼由雙方身分金鑰與共享
-密鑰在用戶端推導。
+（Ed25519 簽章、X25519 金鑰協議）。公鑰與包裝後的私鑰 bundle 存在伺服器。每篇日記
+有隨機的對稱 **entry key** 用來加密 payload；entry key 本身則由 Master Key 包裝
+（擁有者）或每位朋友的共享密鑰包裝（分享）。好友 handshake 是互動式的
+（`handshake-v3`）：發起方送出 ephemeral 金鑰與簽章後的 transcript，回覆方驗簽、
+回覆自己的 ephemeral 金鑰、推導三重 DH 共享密鑰，並簽署回覆 transcript。沒有
+prekey。KDF 有 domain separation，並綁定雙方身分與兩把 ephemeral 金鑰。安全碼由
+雙方身分金鑰與共享密鑰在用戶端推導。
 
 目前用戶端會長期重複使用 per-friend 共享密鑰，尚未實作 Double Ratchet；若共享密鑰
 或 Master Key 外洩，與該好友的過去與未來分享都會曝險。此限制記錄在 web 的 crypto
 設計文件中。
 
 由於伺服器只轉送密文，惡意伺服器能做的僅限於阻斷服務、中介資料分析與金鑰替換；
-後者正是 prekey 驗簽與安全碼比對要偵測的攻擊。
+後者正是 handshake 簽章驗證與安全碼比對要偵測的攻擊。
 
 ## 設定
 

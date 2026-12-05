@@ -103,24 +103,6 @@ async def test_set_crypto_identity_invalid(
     assert res.status_code == 422
 
 
-@pytest.mark.asyncio
-async def test_prekey_status(client: AsyncClient, auth_cookies: dict[str, str]):
-    """Test prekey status endpoint."""
-    res = await client.get("/api/v1/me/prekeys/status", cookies=auth_cookies)
-    assert res.status_code == 200
-    data = res.json()
-    assert "remaining_one_time_prekeys" in data
-
-
-@pytest.mark.asyncio
-async def test_prekey_upload_requires_auth(client: AsyncClient):
-    """Test prekey upload requires authentication."""
-    res = await client.post(
-        "/api/v1/me/prekeys", json={"identity_version": 1, "prekeys": []}
-    )
-    assert res.status_code == 401
-
-
 # ── New tests for 90%+ coverage ─────────────────────────────────────
 
 

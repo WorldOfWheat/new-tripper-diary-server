@@ -30,17 +30,10 @@ async def test_friends_and_shares_flow(
     # 1. 發送好友邀請 (Handshake Message)
     request_payload = {
         "to_user_id": friend_user_id,
-        "using_prekey": {"prekey_id": 1, "recipient_identity_version": 1},
         "handshake_message": {
-            "type": "handshake-v1",
+            "type": "handshake-v3",
             "sender_identity_version": 1,
             "sender_ephemeral_public_key_b64": "ephemeral_pk",
-            "payload_cipher": {
-                "ciphertext_b64": "c1",
-                "alg": "a1",
-                "nonce_b64": "n1",
-                "version": 1,
-            },
             "signature_b64": "sig1",
         },
     }

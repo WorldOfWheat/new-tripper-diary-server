@@ -6,6 +6,17 @@ versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- **Removed the prekey system.** The `prekeys` and `prekey_private_keys` tables
+  and all `/me/prekeys*` and `/prekeys/*` endpoints are gone, and re-key no longer
+  carries prekey private keys. Friend requests use `handshake-v3`, an interactive
+  two-pass handshake with no prekey ids.
+- Added `GET /identity/{user_id}` to fetch a user's public identity keys.
+- `handshake_messages` no longer has `recipient_prekey_id` /
+  `recipient_one_time_prekey_id`; the reply payload is optional.
+- New Alembic revision `a1b2c3d4e5f6` drops the prekey tables and columns.
+
 ### Security
 
 - Prekey claims are now atomic (`UPDATE ... WHERE claimed_by IS NULL`) and

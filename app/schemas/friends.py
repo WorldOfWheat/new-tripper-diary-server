@@ -6,28 +6,18 @@ from .core import CipherEnvelope, UserSummary
 
 
 class FriendHandshakeMessage(BaseModel):
-    type: Literal["handshake-v1", "handshake-v2"]
+    type: Literal["handshake-v3"]
     sender_identity_version: int = Field(ge=1)
-    # In handshake-v2 this is the recipient's signed-prekey slot. In handshake-v1
-    # it is the single prekey used for both the signed-prekey and one-time slots.
-    recipient_prekey_id: int | None = None
-    # Optional one-time prekey used for the fourth DH in handshake-v2. None when
-    # the recipient had no one-time prekey available (3-DH variant).
-    recipient_one_time_prekey_id: int | None = None
     sender_ephemeral_public_key_b64: str
-    payload_cipher: CipherEnvelope
+    # The initial request has no shared secret yet, so the payload is absent.
+    # The responder's reply carries an AEAD payload encrypted with the secret.
+    payload_cipher: CipherEnvelope | None = None
     signature_b64: str
     model_config = ConfigDict(from_attributes=True)
 
 
-class UsingPrekey(BaseModel):
-    prekey_id: int
-    recipient_identity_version: int
-
-
 class CreateFriendRequestRequest(BaseModel):
     to_user_id: UUID
-    using_prekey: UsingPrekey
     handshake_message: FriendHandshakeMessage
 
 
@@ -49,10 +39,21 @@ class ListIncomingFriendRequestsResponse(BaseModel):
     next_cursor: str | None = None
 
 
+class StoredHandshakeMessage(BaseModel):
+    # Read path tolerates legacy `handshake-v1` / `handshake-v2` rows so old
+    # pending requests do not break listing. New writes still require v3.
+    type: str
+    sender_identity_version: int = Field(ge=1)
+    sender_ephemeral_public_key_b64: str
+    payload_cipher: CipherEnvelope | None = None
+    signature_b64: str
+    model_config = ConfigDict(from_attributes=True)
+
+
 class HandshakeMessageItem(BaseModel):
     message_id: UUID
     direction: Literal["incoming", "outgoing"]
-    handshake_message: FriendHandshakeMessage
+    handshake_message: StoredHandshakeMessage
     created_at: datetime
 
 

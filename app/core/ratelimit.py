@@ -63,10 +63,7 @@ RATE_LIMITS: dict[str, tuple[int, int]] = {
     "/api/v1/entries": (60, 60),  # 60 requests per minute
     "/api/v1/objects": (60, 60),  # 60 requests per minute
     "/api/v1/friends": (60, 60),  # 60 requests per minute
-    # Claim is more sensitive than the rest of the prekey endpoints: keep it
-    # below the broader /prekeys limit so a single client cannot drain a pool.
-    "/api/v1/prekeys/claim": (30, 60),  # 30 claims per minute
-    "/api/v1/prekeys": (60, 60),  # 60 requests per minute
+    "/api/v1/identity": (120, 60),  # 120 requests per minute
     "/api/v1/shares": (60, 60),  # 60 requests per minute
     "/api/v1/me": (60, 60),  # 60 requests per minute
 }

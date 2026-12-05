@@ -16,7 +16,24 @@
 5. Configure S3 bucket CORS and `TELEGRAM_WEBHOOK_SECRET` if you have not
    already. See the [production checklist](deployment.md#production-checklist).
 
-## Prekey/handshake hardening (revision `d2e3f4a5b6c7`)
+## Interactive handshake — prekeys removed (revision `a1b2c3d4e5f6`)
+
+This is a breaking protocol change. Deploy the backend and frontend together.
+
+1. Run `alembic upgrade head`. The revision drops the `prekeys` and
+   `prekey_private_keys` tables and the two prekey-id columns on
+   `handshake_messages`, and makes the reply payload columns nullable.
+2. Remove the `PREKEY_*` environment variables; they are no longer read.
+3. Clients must be on the version that uses `handshake-v3`. Existing friendships
+   keep their stored shared secrets, but **pending friend requests created before
+   the upgrade must be sent again**.
+4. `GET /prekeys/identity/{id}`, `/prekeys/claim`, `/me/prekeys*`, and
+   `/me/prekey-private-keys*` are gone; use `GET /identity/{id}` instead.
+
+Rollback recreates the prekey tables and columns but cannot restore prekey rows
+that were dropped.
+
+## Prekey/handshake hardening (historical, revision `d2e3f4a5b6c7`)
 
 This upgrade adds the following schema changes:
 

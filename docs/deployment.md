@@ -167,9 +167,9 @@ in front if you need global enforcement.
 ### Background cleanup
 
 An hourly task deletes expired challenges, expired/revoked refresh tokens,
-expired Telegram link codes, trims login history to 200 rows per user, and drops
-claimed prekeys uploaded more than 7 days ago. It runs inside the app process —
-with multiple replicas each runs its own (the statements are idempotent).
+expired Telegram link codes, and trims login history to 200 rows per user. It
+runs inside the app process — with multiple replicas each runs its own (the
+statements are idempotent).
 
 ### Health check
 

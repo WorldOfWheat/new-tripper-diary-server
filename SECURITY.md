@@ -36,18 +36,16 @@ serve a malicious frontend if the web deployment is compromised. Safety-code
 comparison is the defence against identity-key substitution during a friend
 handshake.
 
-## Prekey and handshake hardening
+## Handshake hardening
 
-- Prekey uploads require a matching `identity_version` and are written
-  idempotently under a unique `(user_id, prekey_id)` constraint.
-- Claims use a conditional update (`claimed_by IS NULL`) so concurrent callers
-  cannot receive the same prekey. Claimed rows record `claimed_at`.
-- Claim counts are limited per `(claimer, target)` and per target per rolling
-  hour. This prevents one account from draining another user's prekey pool and
-  forcing a weaker legacy handshake.
+- The interactive handshake (`handshake-v3`) has no prekey pool. Each party
+  contributes an ephemeral X25519 key and signs the transcript with its Ed25519
+  identity key.
+- `GET /identity/{user_id}` returns only public keys; private halves never leave
+  the device.
 - Handshake-message reads/writes require the caller to be a participant of the
-  friend request. When a handshake names prekey ids, the server checks they
-  belong to the recipient and were claimed by the sender.
+  friend request. The server relays ciphertext verbatim and cannot verify the
+  transcript signature, so clients must verify it.
 - `X-Forwarded-For` / `X-Real-IP` are only trusted when
   `TRUST_PROXY_HEADERS=true`. Set it only behind a proxy that overwrites those
   headers.
@@ -80,8 +78,7 @@ handshake.
 - Set `TELEGRAM_WEBHOOK_SECRET` and register it with Telegram.
 - Enable `TRUST_PROXY_HEADERS` only behind a proxy that overwrites
   `X-Forwarded-For` / `X-Real-IP`; otherwise leave it off.
-- Keep the periodic cleanup task running so claimed/unclaimed prekeys do not
-  accumulate, and monitor `prekey_claim_limit` 429s for abuse.
+- Keep the periodic cleanup task running for expired challenges and tokens.
 - Restrict `ADMIN_EMAILS`, protect the audit log, and back up the database and
   bucket together.
 - Patch dependencies promptly; the backend and frontend ship lockfiles.
