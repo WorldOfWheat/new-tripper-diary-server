@@ -8,5 +8,11 @@ from .user import (
     LoginRecord,
     TelegramLinkCode,
 )
-from .crypto import CryptoIdentity, FriendRequest, HandshakeMessage, Friendship
+from .crypto import (
+    CryptoIdentity,
+    FriendRequest,
+    HandshakeMessage,
+    PendingHandshakeKey,
+    Friendship,
+)
 from .entry import ObjectMeta, Entry, Share, Tag, entry_tags

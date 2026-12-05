@@ -1,14 +1,20 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, and_, update
+from sqlalchemy import select, or_, and_, delete, update
 from sqlalchemy.orm import selectinload
 from uuid import UUID
+from datetime import datetime, timedelta, timezone
 
 from app.schemas import friends as schemas
-from app.schemas.core import StatusOk, UserSummary
+from app.schemas.core import CipherEnvelope, StatusOk, UserSummary
 from app.db.database import get_db
 from app.models.user import User
-from app.models.crypto import FriendRequest, HandshakeMessage, Friendship
+from app.models.crypto import (
+    FriendRequest,
+    HandshakeMessage,
+    PendingHandshakeKey,
+    Friendship,
+)
 from app.api.deps import get_current_user
 
 from pydantic import BaseModel, field_validator
@@ -16,6 +22,23 @@ from typing import List
 import re
 
 router = APIRouter(prefix="/friends", tags=["Friends"])
+
+# Matches the client's 30-day local pending-handshake expiry.
+PENDING_HANDSHAKE_KEY_TTL = timedelta(days=30)
+
+
+def _wrapped_key_envelope(row: PendingHandshakeKey) -> CipherEnvelope:
+    return CipherEnvelope(
+        ciphertext_b64=row.ciphertext_b64,
+        alg=row.alg,
+        nonce_b64=row.nonce_b64,
+        aad_b64=row.aad_b64,
+        version=row.version,
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 class SearchUsersRequest(BaseModel):
@@ -110,6 +133,22 @@ async def create_friend_request(
         signature_b64=hs.signature_b64,
     )
     db.add(msg)
+
+    wrapped = request.wrapped_ephemeral_private_key
+    if wrapped is not None:
+        db.add(
+            PendingHandshakeKey(
+                friend_request_id=freq.friend_request_id,
+                user_id=current_user.id,
+                ciphertext_b64=wrapped.ciphertext_b64,
+                alg=wrapped.alg,
+                nonce_b64=wrapped.nonce_b64,
+                aad_b64=wrapped.aad_b64,
+                version=wrapped.version,
+                expires_at=datetime.now(timezone.utc) + PENDING_HANDSHAKE_KEY_TTL,
+            )
+        )
+
     await db.commit()
     await db.refresh(freq)
 
@@ -152,6 +191,132 @@ async def list_incoming_friend_requests(
         )
 
     return schemas.ListIncomingFriendRequestsResponse(requests=requests)
+
+
+@router.get(
+    "/requests/outgoing",
+    response_model=schemas.ListOutgoingFriendRequestsResponse,
+)
+async def list_outgoing_friend_requests(
+    limit: int = Query(20, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List the caller's pending/active friend requests.
+
+    Used by a new device (or after IndexedDB is cleared) to discover outgoing
+    handshakes and fetch their wrapped ephemeral keys.
+    """
+    stmt = (
+        select(FriendRequest, User)
+        .join(User, FriendRequest.to_user_id == User.id)
+        .where(
+            FriendRequest.from_user_id == current_user.id,
+            FriendRequest.status.in_(["pending", "active"]),
+        )
+        .order_by(FriendRequest.created_at.desc())
+        .limit(limit)
+    )
+    rows = (await db.execute(stmt)).all()
+
+    request_ids = [freq.friend_request_id for freq, _ in rows]
+    keyed_request_ids: set[UUID] = set()
+    if request_ids:
+        key_rows = await db.execute(
+            select(PendingHandshakeKey.friend_request_id).where(
+                PendingHandshakeKey.friend_request_id.in_(request_ids),
+                PendingHandshakeKey.user_id == current_user.id,
+                PendingHandshakeKey.expires_at > datetime.now(timezone.utc),
+            )
+        )
+        keyed_request_ids = {row[0] for row in key_rows.all()}
+
+    requests = [
+        schemas.FriendRequestOutgoingItem(
+            friend_request_id=freq.friend_request_id,
+            to_user=UserSummary.model_validate(user),
+            status=freq.status,
+            created_at=freq.created_at,
+            has_wrapped_ephemeral_key=freq.friend_request_id in keyed_request_ids,
+        )
+        for freq, user in rows
+    ]
+
+    return schemas.ListOutgoingFriendRequestsResponse(requests=requests)
+
+
+@router.get(
+    "/requests/{friend_request_id}/ephemeral-key",
+    response_model=schemas.WrappedEphemeralKeyResponse,
+)
+async def get_pending_ephemeral_key(
+    friend_request_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the initiator's wrapped ephemeral private key, if still pending."""
+    freq = (
+        await db.execute(
+            select(FriendRequest).where(
+                FriendRequest.friend_request_id == friend_request_id,
+                FriendRequest.from_user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not freq or freq.status not in ("pending", "active"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pending handshake not found",
+        )
+
+    row = (
+        await db.execute(
+            select(PendingHandshakeKey).where(
+                PendingHandshakeKey.friend_request_id == friend_request_id,
+                PendingHandshakeKey.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Wrapped ephemeral key not found",
+        )
+
+    if _as_utc(row.expires_at) < datetime.now(timezone.utc):
+        await db.delete(row)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Wrapped ephemeral key expired",
+        )
+
+    return schemas.WrappedEphemeralKeyResponse(
+        wrapped_ephemeral_private_key=_wrapped_key_envelope(row)
+    )
+
+
+@router.delete(
+    "/requests/{friend_request_id}/ephemeral-key",
+    response_model=StatusOk,
+)
+async def delete_pending_ephemeral_key(
+    friend_request_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete the wrapped ephemeral key once the initiator has completed.
+
+    Idempotent: deleting a missing key is still a success.
+    """
+    await db.execute(
+        delete(PendingHandshakeKey).where(
+            PendingHandshakeKey.friend_request_id == friend_request_id,
+            PendingHandshakeKey.user_id == current_user.id,
+        )
+    )
+    await db.commit()
+    return StatusOk()
 
 
 async def _get_participant_friend_request(
@@ -343,6 +508,11 @@ async def reject_friend_request(
         )
 
     freq.status = "rejected"
+    await db.execute(
+        delete(PendingHandshakeKey).where(
+            PendingHandshakeKey.friend_request_id == freq.friend_request_id
+        )
+    )
     await db.commit()
     return StatusOk()
 
@@ -374,6 +544,26 @@ async def remove_friend(
         )
     )
     reverse_fs = reverse_result.scalar_one_or_none()
+
+    # Drop any wrapped handshake keys for requests between this pair, including
+    # the active request that produced the friendship.
+    pair_request_ids = select(FriendRequest.friend_request_id).where(
+        or_(
+            and_(
+                FriendRequest.from_user_id == current_user.id,
+                FriendRequest.to_user_id == fs.user2_id,
+            ),
+            and_(
+                FriendRequest.from_user_id == fs.user2_id,
+                FriendRequest.to_user_id == current_user.id,
+            ),
+        )
+    )
+    await db.execute(
+        delete(PendingHandshakeKey).where(
+            PendingHandshakeKey.friend_request_id.in_(pair_request_ids)
+        )
+    )
 
     # Cancel the active request that produced this friendship, so the pair can
     # send a new request after removing and re-adding each other.

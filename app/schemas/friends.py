@@ -19,6 +19,10 @@ class FriendHandshakeMessage(BaseModel):
 class CreateFriendRequestRequest(BaseModel):
     to_user_id: UUID
     handshake_message: FriendHandshakeMessage
+    # Optional for older clients. New clients wrap the initiator's ephemeral
+    # private key with the Master Key so the handshake can be completed on
+    # another device (or after IndexedDB is cleared).
+    wrapped_ephemeral_private_key: CipherEnvelope | None = None
 
 
 class CreateFriendRequestResponse(BaseModel):
@@ -37,6 +41,23 @@ class FriendRequestIncomingItem(BaseModel):
 class ListIncomingFriendRequestsResponse(BaseModel):
     requests: list[FriendRequestIncomingItem]
     next_cursor: str | None = None
+
+
+class FriendRequestOutgoingItem(BaseModel):
+    friend_request_id: UUID
+    to_user: UserSummary
+    status: Literal["pending", "active", "rejected", "cancelled"]
+    created_at: datetime
+    has_wrapped_ephemeral_key: bool = False
+
+
+class ListOutgoingFriendRequestsResponse(BaseModel):
+    requests: list[FriendRequestOutgoingItem]
+    next_cursor: str | None = None
+
+
+class WrappedEphemeralKeyResponse(BaseModel):
+    wrapped_ephemeral_private_key: CipherEnvelope
 
 
 class StoredHandshakeMessage(BaseModel):

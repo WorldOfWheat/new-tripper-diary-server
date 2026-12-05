@@ -98,8 +98,8 @@ erDiagram
     users ||--o{ entries : "owns"
     users ||--o{ friend_requests : "sends/receives"
     users ||--o{ friendships : "participates"
-    entries ||--o{ shares : "shared as"
     friend_requests ||--o{ handshake_messages : "relays"
+    friend_requests ||--o| pending_handshake_keys : "wrapped ephemeral key"
 ```
 
 ### Accounts & authentication
@@ -136,6 +136,7 @@ erDiagram
 | ----- | ------- |
 | `friend_requests` | `pending` / `active` / `rejected` / `cancelled` |
 | `handshake_messages` | Relayed handshake payload (`handshake-v3`: sender identity version, ephemeral public key, optional wrapped reply payload, signature) |
+| `pending_handshake_keys` | Initiator's ephemeral private key wrapped by the Master Key, for cross-device handshake recovery; deleted on completion/reject/TTL |
 | `friendships` | Accepted pair (`user1_id`, `user2_id`) |
 
 ## Encryption model in one paragraph
@@ -149,8 +150,11 @@ shared secret (for shares). Friend handshakes are interactive (`handshake-v3`):
 the initiator sends an ephemeral key and a signed transcript, the responder
 verifies it, replies with its own ephemeral key, derives a triple-DH shared
 secret, and signs the response transcript. There are no prekeys. The KDF is
-domain-separated and binds both identities and both ephemeral keys. Safety codes
-are derived client-side from both identity keys and the shared secret.
+domain-separated and binds both identities and both ephemeral keys. The initiator
+may upload its ephemeral private key wrapped by the Master Key so a pending
+handshake can be completed on another device; the server only sees ciphertext.
+Safety codes are derived client-side from both identity keys and the shared
+secret.
 
 The current client keeps a long-lived per-friend shared secret and does not
 implement a Double Ratchet; a leaked shared secret or Master Key exposes past

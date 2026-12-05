@@ -154,7 +154,7 @@ login paths, rendered in the user's stored `locale`.
 | GET | `/me/master-key/challenge` | user | Issue a short-lived challenge for master-key proof |
 | POST | `/me/master-key/verify` | user | Verify proof of the Master Key |
 | POST | `/me/master-key/verifier` | user | Create/update the Argon2id verifier (KDF params, salt, verifier) |
-| POST | `/me/re-key` | user | Change Master Key: re-wrap identity, entry keys, and friend secrets in one transaction |
+| POST | `/me/re-key` | user | Change Master Key: re-wrap identity, entry keys, friend secrets, and pending-handshake keys in one transaction |
 | GET | `/me/crypto-identity` | user | Public identity keys + wrapped private bundle |
 | PUT | `/me/crypto-identity` | user | Upsert identity (versioned, public keys plaintext) |
 | POST | `/me/telegram/request-link` | user | Create a one-time link code (503 if bot unconfigured) |
@@ -208,12 +208,15 @@ the server cannot re-wrap a master-key-wrapped key.
 | ------ | ---- | ---- | ----------- |
 | POST | `/friends/search` | user | Case-insensitive partial email search (max 10, excludes self) |
 | GET | `/friends` | user | List accepted friends |
-| POST | `/friends/requests` | user | Create a friend request |
+| POST | `/friends/requests` | user | Create a friend request; may include a Master-Key-wrapped ephemeral private key |
 | GET | `/friends/requests/incoming` | user | Pending incoming requests |
+| GET | `/friends/requests/outgoing` | user | Pending/active outgoing requests, for cross-device handshake recovery |
 | POST | `/friends/requests/{id}/accept` | user | Accept a request, create the friendship |
 | POST | `/friends/requests/{id}/reject` | user | Reject a request |
 | GET | `/friends/requests/{id}/handshake-messages` | user | Fetch relayed handshake messages (participants only) |
 | POST | `/friends/requests/{id}/handshake-messages` | user | Post a handshake message (participants only) |
+| GET | `/friends/requests/{id}/ephemeral-key` | user | Fetch the initiator's wrapped pending ephemeral key (initiator only) |
+| DELETE | `/friends/requests/{id}/ephemeral-key` | user | Delete the wrapped ephemeral key after completing the handshake (initiator only) |
 | DELETE | `/friends/{friendship_id}` | user | Remove a friend |
 
 Handshake messages carry `type` (`handshake-v3`),
@@ -226,6 +229,12 @@ Handshake messages carry `type` (`handshake-v3`),
   `accept`/`reject` on a non-pending request also returns `409`.
 - `GET`/`POST` handshake-messages require the caller to be the sender or
   recipient; otherwise they return `404` to avoid leaking request existence.
+- The initiator may upload `wrapped_ephemeral_private_key` (a `CipherEnvelope`
+  wrapped with the Master Key) when creating a request. The server stores it in
+  `pending_handshake_keys` for 30 days so the initiator can complete the
+  handshake on another device. It is deleted when the initiator completes the
+  handshake, when the recipient rejects the request, when the friendship is
+  removed, or when the TTL expires. Only the initiator can fetch it.
 
 ## Friend secrets — `/friend-secrets`
 

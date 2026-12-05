@@ -194,7 +194,7 @@ async def re_key(
 
     # 4. Batch update all entry keys (re-wrapped with new master key)
     from app.models.entry import Entry as EntryModel
-    from app.models.crypto import FriendSecret
+    from app.models.crypto import FriendSecret, PendingHandshakeKey
 
     if request.entries:
         entry_map = {str(e.entry_id): e for e in request.entries}
@@ -227,6 +227,25 @@ async def re_key(
                 fs.alg = rewrapped.alg
                 fs.nonce_b64 = rewrapped.nonce_b64
                 fs.version = rewrapped.version
+
+    # 6. Batch update wrapped pending-handshake ephemeral keys
+    if request.pending_handshake_keys:
+        key_map = {
+            str(k.friend_request_id): k for k in request.pending_handshake_keys
+        }
+        result = await db.execute(
+            select(PendingHandshakeKey).where(
+                PendingHandshakeKey.user_id == current_user.id
+            )
+        )
+        for row in result.scalars().all():
+            rewrapped = key_map.get(str(row.friend_request_id))
+            if rewrapped:
+                row.ciphertext_b64 = rewrapped.ciphertext_b64
+                row.alg = rewrapped.alg
+                row.nonce_b64 = rewrapped.nonce_b64
+                row.aad_b64 = rewrapped.aad_b64
+                row.version = rewrapped.version
 
     await db.commit()
     return StatusOk()

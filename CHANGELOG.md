@@ -16,6 +16,12 @@ versioning.
 - `handshake_messages` no longer has `recipient_prekey_id` /
   `recipient_one_time_prekey_id`; the reply payload is optional.
 - New Alembic revision `a1b2c3d4e5f6` drops the prekey tables and columns.
+- Added cross-device pending-handshake recovery. The initiator may upload its
+  ephemeral private key wrapped by the Master Key; `pending_handshake_keys` rows
+  are deleted on completion, rejection, friendship removal, or a 30-day TTL.
+  New endpoints: `GET /friends/requests/outgoing`,
+  `GET|DELETE /friends/requests/{id}/ephemeral-key`. Re-key now re-wraps these
+  keys too (Alembic revision `b3c4d5e6f7a8`).
 
 ### Security
 

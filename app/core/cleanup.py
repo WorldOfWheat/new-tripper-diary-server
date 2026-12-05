@@ -27,6 +27,8 @@ _CLEANUP_STATEMENTS: list[str] = [
     "DELETE FROM refresh_tokens WHERE expires_at < :old_cutoff",
     # Telegram link codes — delete if expired (regardless of used/unused)
     "DELETE FROM telegram_link_codes WHERE expires_at < :cutoff",
+    # Wrapped pending-handshake ephemeral keys — delete after their TTL
+    "DELETE FROM pending_handshake_keys WHERE expires_at < :cutoff",
     # Login records — keep only the most recent 200 per user (delete everything older)
     "DELETE FROM login_records WHERE id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY created_at DESC) AS rn FROM login_records) ranked WHERE rn <= 200)",
 ]

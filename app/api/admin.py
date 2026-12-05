@@ -10,6 +10,7 @@ from app.models.crypto import (
     CryptoIdentity,
     FriendRequest,
     HandshakeMessage,
+    PendingHandshakeKey,
     Friendship,
 )
 from app.models.entry import Entry, ObjectMeta
@@ -307,11 +308,17 @@ async def delete_user(
     friend_requests = result.scalars().all()
     friend_request_ids = [fr.friend_request_id for fr in friend_requests]
 
-    # Delete handshake messages referencing these friend requests first
+    # Delete handshake messages and wrapped pending keys referencing these
+    # friend requests first.
     if friend_request_ids:
         await db.execute(
             delete(HandshakeMessage).where(
                 HandshakeMessage.friend_request_id.in_(friend_request_ids)
+            )
+        )
+        await db.execute(
+            delete(PendingHandshakeKey).where(
+                PendingHandshakeKey.friend_request_id.in_(friend_request_ids)
             )
         )
 

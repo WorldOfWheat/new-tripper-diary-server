@@ -148,7 +148,7 @@
 | GET | `/me/master-key/challenge` | 使用者 | 簽發短期 challenge 以證明 Master Key |
 | POST | `/me/master-key/verify` | 使用者 | 驗證 Master Key 證明 |
 | POST | `/me/master-key/verifier` | 使用者 | 建立/更新 Argon2id verifier（KDF 參數、salt、verifier） |
-| POST | `/me/re-key` | 使用者 | 變更 Master Key：在同一交易中重新包裝身分、entry key 與朋友共享密鑰 |
+| POST | `/me/re-key` | 使用者 | 變更 Master Key：在同一交易中重新包裝身分、entry key、朋友共享密鑰與 pending handshake 金鑰 |
 | GET | `/me/crypto-identity` | 使用者 | 公開身分金鑰 + 包裝後的私鑰 bundle |
 | PUT | `/me/crypto-identity` | 使用者 | 建立/更新身分（版本化，公鑰為明文） |
 | POST | `/me/telegram/request-link` | 使用者 | 建立一次性連結碼（bot 未設定時回 503） |
@@ -199,12 +199,15 @@
 | ------ | ---- | ---- | ---- |
 | POST | `/friends/search` | 使用者 | email 不分大小寫的部分比對搜尋（最多 10 筆，排除自己） |
 | GET | `/friends` | 使用者 | 列出已接受的朋友 |
-| POST | `/friends/requests` | 使用者 | 建立好友邀請 |
+| POST | `/friends/requests` | 使用者 | 建立好友邀請；可附上以 Master Key 包裝的臨時私鑰 |
 | GET | `/friends/requests/incoming` | 使用者 | 待處理的收到的邀請 |
+| GET | `/friends/requests/outgoing` | 使用者 | 待處理／已接受但尚未完成的送出邀請（供跨裝置恢復） |
 | POST | `/friends/requests/{id}/accept` | 使用者 | 接受邀請並建立 friendship |
 | POST | `/friends/requests/{id}/reject` | 使用者 | 拒絕邀請 |
 | GET | `/friends/requests/{id}/handshake-messages` | 使用者 | 取得轉送的 handshake 訊息（僅限參與者） |
 | POST | `/friends/requests/{id}/handshake-messages` | 使用者 | 張貼 handshake 訊息（僅限參與者） |
+| GET | `/friends/requests/{id}/ephemeral-key` | 使用者 | 取得發起方包裝後的 pending 臨時私鑰（僅限發起方） |
+| DELETE | `/friends/requests/{id}/ephemeral-key` | 使用者 | 完成交握後刪除包裝臨時私鑰（僅限發起方） |
 | DELETE | `/friends/{friendship_id}` | 使用者 | 移除朋友 |
 
 Handshake 訊息包含 `type`（`handshake-v3`）、`sender_identity_version`、
@@ -216,6 +219,10 @@ Handshake 訊息包含 `type`（`handshake-v3`）、`sender_identity_version`、
   對非 pending 的邀請做 `accept`/`reject` 也會回 `409`。
 - `GET`/`POST` handshake-messages 要求呼叫者是發送者或收件者，否則回 `404`，
   避免洩漏邀請是否存在。
+- 發起方可在建立邀請時附上 `wrapped_ephemeral_private_key`（以 Master Key
+  包裝的 `CipherEnvelope`）。伺服器將其存進 `pending_handshake_keys`，保留
+  30 天，讓發起方能在其他裝置完成交握。完成交握、對方拒絕、移除朋友或
+  TTL 到期時會刪除；只有發起方能取得。
 
 ## 朋友共享密鑰 — `/friend-secrets`
 

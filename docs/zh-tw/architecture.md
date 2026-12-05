@@ -97,6 +97,7 @@ erDiagram
     users ||--o{ friendships : "參與"
     entries ||--o{ shares : "分享為"
     friend_requests ||--o{ handshake_messages : "轉送"
+    friend_requests ||--o| pending_handshake_keys : "包裝臨時私鑰"
 ```
 
 ### 帳號與認證
@@ -133,6 +134,7 @@ erDiagram
 | ------ | ---- |
 | `friend_requests` | `pending` / `active` / `rejected` / `cancelled` |
 | `handshake_messages` | 轉送的 handshake payload（`handshake-v3`：sender identity version、ephemeral 公鑰、可選的包裝回覆 payload、簽章） |
+| `pending_handshake_keys` | 發起方以 Master Key 包裝的 ephemeral 私鑰，供跨裝置恢復；完成／拒絕／TTL 到期時刪除 |
 | `friendships` | 已接受的配對（`user1_id`、`user2_id`） |
 
 ## 一段話說明加密模型
@@ -143,7 +145,9 @@ erDiagram
 （擁有者）或每位朋友的共享密鑰包裝（分享）。好友 handshake 是互動式的
 （`handshake-v3`）：發起方送出 ephemeral 金鑰與簽章後的 transcript，回覆方驗簽、
 回覆自己的 ephemeral 金鑰、推導三重 DH 共享密鑰，並簽署回覆 transcript。沒有
-prekey。KDF 有 domain separation，並綁定雙方身分與兩把 ephemeral 金鑰。安全碼由
+prekey。KDF 有 domain separation，並綁定雙方身分與兩把 ephemeral 金鑰。發起方
+可選擇把 ephemeral 私鑰以 Master Key 包裝後上傳，讓 pending 交握在清除本機資料
+或換裝置後仍能完成；伺服器只看到密文。安全碼由
 雙方身分金鑰與共享密鑰在用戶端推導。
 
 目前用戶端會長期重複使用 per-friend 共享密鑰，尚未實作 Double Ratchet；若共享密鑰

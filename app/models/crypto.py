@@ -100,6 +100,39 @@ class HandshakeMessage(Base):
     )
 
 
+class PendingHandshakeKey(Base):
+    """Initiator's ephemeral private key, wrapped by the Master Key.
+
+    The server only sees ciphertext. Keeping this row lets the initiator finish
+    a pending handshake after clearing IndexedDB or switching devices; it is
+    deleted when the handshake completes, is rejected, or expires.
+    """
+
+    __tablename__ = "pending_handshake_keys"
+    __table_args__ = (
+        UniqueConstraint(
+            "friend_request_id", name="uq_pending_handshake_request"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    friend_request_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("friend_requests.friend_request_id", ondelete="CASCADE")
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    ciphertext_b64: Mapped[str] = mapped_column(Text)
+    alg: Mapped[str] = mapped_column(String(50))
+    nonce_b64: Mapped[str] = mapped_column(String)
+    aad_b64: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class Friendship(Base):
     __tablename__ = "friendships"
 

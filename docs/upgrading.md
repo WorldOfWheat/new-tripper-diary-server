@@ -33,6 +33,14 @@ This is a breaking protocol change. Deploy the backend and frontend together.
 Rollback recreates the prekey tables and columns but cannot restore prekey rows
 that were dropped.
 
+## Pending handshake recovery (revision `b3c4d5e6f7a8`)
+
+Adds the `pending_handshake_keys` table. Existing clients keep working; clients
+that upload a Master-Key-wrapped ephemeral private key can now finish a pending
+handshake on another device. Deploy the backend and web together, then run
+`alembic upgrade head`. No re-encryption of existing data is required, and
+`/me/re-key` now also re-wraps these rows.
+
 ## Prekey/handshake hardening (historical, revision `d2e3f4a5b6c7`)
 
 This upgrade adds the following schema changes:

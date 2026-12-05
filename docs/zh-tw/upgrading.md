@@ -28,6 +28,13 @@
 
 回滾會重建 prekey 資料表與欄位，但無法還原已被刪除的 prekey 資料。
 
+## Pending 交握恢復（revision `b3c4d5e6f7a8`）
+
+新增 `pending_handshake_keys` 資料表。舊用戶端仍可運作；上傳以 Master Key
+包裝之臨時私鑰的新用戶端，可在另一台裝置完成 pending 交握。請一起部署後端與
+前端，然後執行 `alembic upgrade head`。既有資料不需要重新加密；`/me/re-key`
+現在也會重新包裝這些資料列。
+
 ## Prekey / handshake 強化（歷史，revision `d2e3f4a5b6c7`）
 
 這次升級包含以下 schema 變更：
