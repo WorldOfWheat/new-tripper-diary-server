@@ -24,7 +24,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "d2e3f4a5b6c7"
-down_revision: Union[str, None] = "c1d2e3f4a5b6"
+down_revision: Union[str, None] = "c2e3f4a5b6c8"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -83,10 +83,16 @@ def upgrade() -> None:
         )
 
     # --- friend_secrets --------------------------------------------------
-    with op.batch_alter_table("friend_secrets") as batch_op:
-        batch_op.create_unique_constraint(
-            "uq_friend_secret_user_friend", ["user_id", "friend_user_id"]
-        )
+    inspector = sa.inspect(op.get_bind())
+    existing_unique_constraints = {
+        constraint.get("name")
+        for constraint in inspector.get_unique_constraints("friend_secrets")
+    }
+    if "uq_friend_secret_user_friend" not in existing_unique_constraints:
+        with op.batch_alter_table("friend_secrets") as batch_op:
+            batch_op.create_unique_constraint(
+                "uq_friend_secret_user_friend", ["user_id", "friend_user_id"]
+            )
 
     # --- handshake_messages ---------------------------------------------
     op.add_column(
