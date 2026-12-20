@@ -4,6 +4,53 @@ All notable changes to the backend are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses semantic
 versioning.
 
+## [Unreleased]
+
+### Changed
+
+- **Removed the prekey system.** The `prekeys` and `prekey_private_keys` tables
+  and all `/me/prekeys*` and `/prekeys/*` endpoints are gone, and re-key no longer
+  carries prekey private keys. Friend requests use `handshake-v3`, an interactive
+  two-pass handshake with no prekey ids.
+- Added `GET /identity/{user_id}` to fetch a user's public identity keys.
+- `handshake_messages` no longer has `recipient_prekey_id` /
+  `recipient_one_time_prekey_id`; the reply payload is optional.
+- New Alembic revision `a1b2c3d4e5f6` drops the prekey tables and columns.
+- Added cross-device pending-handshake recovery. The initiator may upload its
+  ephemeral private key wrapped by the Master Key; `pending_handshake_keys` rows
+  are deleted on completion, rejection, friendship removal, or a 30-day TTL.
+  New endpoints: `GET /friends/requests/outgoing`,
+  `GET|PUT|DELETE /friends/requests/{id}/ephemeral-key`. The `PUT` path lets
+  clients upload a wrapped key for a legacy request or retry a failed upload.
+  Re-key now re-wraps these keys too (Alembic revision `b3c4d5e6f7a8`).
+
+### Security
+
+- Prekey claims are now atomic (`UPDATE ... WHERE claimed_by IS NULL`) and
+  protected by unique `(user_id, prekey_id)` constraints, per-target claim
+  limits, and `claimed_at`-based cleanup. This prevents duplicate claims and
+  prekey-pool draining/downgrade attacks.
+- Prekey uploads require a matching `identity_version`, are capped per batch,
+  and are written idempotently.
+- Handshake-message endpoints now require the caller to be a participant of the
+  friend request. When a handshake names prekey ids, the server verifies they
+  belong to the recipient and were claimed by the sender.
+- Duplicate pending/active friend requests and non-pending accept/reject calls
+  return `409`. Removing a friendship cancels the active request so the pair can
+  re-add each other.
+- `X-Forwarded-For` / `X-Real-IP` are only trusted when
+  `TRUST_PROXY_HEADERS=true`, closing a rate-limit bypass.
+- Added unique constraints to `crypto_identities` and `friend_secrets`; friend
+  secret upserts are now atomic.
+
+### Added
+
+- `handshake_messages.recipient_one_time_prekey_id` for handshake-v2.
+- Settings: `TRUST_PROXY_HEADERS`, `PREKEY_CLAIM_LIMIT_PER_TARGET_PER_HOUR`,
+  `PREKEY_CLAIM_GLOBAL_LIMIT_PER_TARGET_PER_HOUR`,
+  `PREKEY_CLAIMED_RETENTION_DAYS`, `PREKEY_UNCLAIMED_EXPIRY_DAYS`.
+- Alembic revision `d2e3f4a5b6c7` with de-duplication before constraints.
+
 ## [1.0.0] - 2026-11-13
 
 First stable release.

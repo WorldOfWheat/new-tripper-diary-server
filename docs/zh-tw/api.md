@@ -100,8 +100,11 @@
 | `/me/telegram`、`/me` | 20 / 60 |
 | `/telegram`（webhook） | 300 |
 | `/admin` | 30 |
-| `/entries`、`/objects`、`/friends`、`/prekeys`、`/shares` | 60 |
+| `/entries`、`/objects`、`/friends`、`/identity`、`/shares` | 60 |
 | 其他 `/api/v1` 路徑 | 120 |
+
+只有在 `TRUST_PROXY_HEADERS=true` 時才會信任 `X-Forwarded-For` 與 `X-Real-IP`。
+請只在會覆寫這些標頭的反向代理後面啟用；否則用戶端可以偽造 IP 繞過速率限制。
 
 ---
 
@@ -145,26 +148,21 @@
 | GET | `/me/master-key/challenge` | 使用者 | 簽發短期 challenge 以證明 Master Key |
 | POST | `/me/master-key/verify` | 使用者 | 驗證 Master Key 證明 |
 | POST | `/me/master-key/verifier` | 使用者 | 建立/更新 Argon2id verifier（KDF 參數、salt、verifier） |
-| POST | `/me/re-key` | 使用者 | 變更 Master Key：在同一交易中重新包裝身分與 prekey 私鑰 |
+| POST | `/me/re-key` | 使用者 | 變更 Master Key：在同一交易中重新包裝身分、entry key、朋友共享密鑰與 pending handshake 金鑰 |
 | GET | `/me/crypto-identity` | 使用者 | 公開身分金鑰 + 包裝後的私鑰 bundle |
 | PUT | `/me/crypto-identity` | 使用者 | 建立/更新身分（版本化，公鑰為明文） |
 | POST | `/me/telegram/request-link` | 使用者 | 建立一次性連結碼（bot 未設定時回 503） |
 | GET | `/me/telegram/status` | 使用者 | 連結狀態 / chat id |
 | POST | `/me/telegram/unlink` | 使用者 | 解除 Telegram 連結 |
 
-## Prekeys
+## 身分 — `/identity`
 
 | Method | Path | Auth | 說明 |
 | ------ | ---- | ---- | ---- |
-| POST | `/me/prekeys` | 使用者 | 上傳公開 prekey（id、公鑰、簽章） |
-| GET | `/me/prekeys/status` | 使用者 | 剩餘/未領取的 prekey 數量 |
-| GET | `/prekeys/identity/{user_id}` | 使用者 | 取得使用者的公開身分 |
-| POST | `/prekeys/claim` | 使用者 | 原子地領取目標使用者的一個未領取 prekey |
-| POST | `/me/prekey-private-keys` | 使用者 | **只追加**上傳包裝後的 prekey 私鑰（`ON CONFLICT DO NOTHING`） |
-| GET | `/me/prekey-private-keys` | 使用者 | 列出所有包裝後的 prekey 私鑰（支援 re-key） |
-| GET | `/me/prekey-private-keys/{prekey_id}` | 使用者 | 取得單一包裝後的 prekey 私鑰 |
+| GET | `/identity/{user_id}` | 使用者 | 取得使用者的公開身分：`identity_version`、Ed25519 簽章公鑰、X25519 協議公鑰、顯示名稱 |
 
-只追加語意代表狀態過期的裝置永遠不會覆蓋另一台裝置的 prekey 私鑰。
+互動式 handshake 設計沒有 prekey。用戶端取得對方的這筆身分後，透過
+`/friends/requests/{id}/handshake-messages` 交換 ephemeral 金鑰。
 
 ## 物件 / S3 — `/objects`
 
@@ -201,17 +199,32 @@
 | ------ | ---- | ---- | ---- |
 | POST | `/friends/search` | 使用者 | email 不分大小寫的部分比對搜尋（最多 10 筆，排除自己） |
 | GET | `/friends` | 使用者 | 列出已接受的朋友 |
-| POST | `/friends/requests` | 使用者 | 建立好友邀請 |
+| POST | `/friends/requests` | 使用者 | 建立好友邀請；可附上以 Master Key 包裝的臨時私鑰 |
 | GET | `/friends/requests/incoming` | 使用者 | 待處理的收到的邀請 |
+| GET | `/friends/requests/outgoing` | 使用者 | 待處理／已接受但尚未完成的送出邀請（供跨裝置恢復） |
 | POST | `/friends/requests/{id}/accept` | 使用者 | 接受邀請並建立 friendship |
 | POST | `/friends/requests/{id}/reject` | 使用者 | 拒絕邀請 |
-| GET | `/friends/requests/{id}/handshake-messages` | 使用者 | 取得轉送的 handshake 訊息 |
-| POST | `/friends/requests/{id}/handshake-messages` | 使用者 | 張貼 handshake 訊息（密文 + 簽章） |
+| GET | `/friends/requests/{id}/handshake-messages` | 使用者 | 取得轉送的 handshake 訊息（僅限參與者） |
+| POST | `/friends/requests/{id}/handshake-messages` | 使用者 | 張貼 handshake 訊息（僅限參與者） |
+| GET | `/friends/requests/{id}/ephemeral-key` | 使用者 | 取得發起方包裝後的 pending 臨時私鑰（僅限發起方） |
+| PUT | `/friends/requests/{id}/ephemeral-key` | 使用者 | 上傳或替換包裝臨時私鑰（僅限發起方；供 legacy／重試） |
+| DELETE | `/friends/requests/{id}/ephemeral-key` | 使用者 | 完成交握後刪除包裝臨時私鑰（僅限發起方） |
 | DELETE | `/friends/{friendship_id}` | 使用者 | 移除朋友 |
 
-Handshake 訊息包含 `sender_ephemeral_public_key_b64`、`recipient_prekey_id`
-（舊式身分金鑰 handshake 可為空）、包裝後的 `payload` 與 Ed25519
-`signature_b64`。伺服器原樣轉送。
+Handshake 訊息包含 `type`（`handshake-v3`）、`sender_identity_version`、
+`sender_ephemeral_public_key_b64`、可選的包裝 `payload_cipher`（只有回覆方會有），
+以及 Ed25519 `signature_b64`。
+
+- 伺服器原樣轉送密碼學 payload，無法驗證 transcript 簽章；用戶端必須自行驗證。
+- 同一對使用者若有 pending/active 邀請，再次建立會回 `409`。
+  對非 pending 的邀請做 `accept`/`reject` 也會回 `409`。
+- `GET`/`POST` handshake-messages 要求呼叫者是發送者或收件者，否則回 `404`，
+  避免洩漏邀請是否存在。
+- 發起方可在建立邀請時附上 `wrapped_ephemeral_private_key`（以 Master Key
+  包裝的 `CipherEnvelope`）。伺服器將其存進 `pending_handshake_keys`，保留
+  30 天，讓發起方能在其他裝置完成交握。若邀請是在此功能之前建立，用戶端可用
+  `PUT /friends/requests/{id}/ephemeral-key` 補上包裝金鑰。完成交握、對方拒絕、
+  移除朋友或 TTL 到期時會刪除；只有發起方能取得。
 
 ## 朋友共享密鑰 — `/friend-secrets`
 

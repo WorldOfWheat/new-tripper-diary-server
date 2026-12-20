@@ -130,18 +130,14 @@ class FriendSecretReWrap(BaseModel):
     version: int
 
 
-class PrekeyPrivateKeyReWrap(BaseModel):
-    """Re-wrapped one-time prekey private key using the new master key.
+class PendingHandshakeKeyReWrap(BaseModel):
+    """Re-wrapped initiator ephemeral private key using the new master key."""
 
-    Prekey private keys live in their own append-only table, so they must be
-    re-wrapped explicitly during a re-key; otherwise they would remain
-    encrypted with the old master key and become undecryptable.
-    """
-
-    prekey_id: int = Field(ge=1)
+    friend_request_id: UUID
     ciphertext_b64: str
     alg: str
     nonce_b64: str
+    aad_b64: str | None = None
     version: int
 
 
@@ -165,4 +161,4 @@ class ReKeyRequest(BaseModel):
     new_private_keys_wrapped_by_master: CipherEnvelope
     entries: list[EntryKeyReWrap] = []
     friend_secrets: list[FriendSecretReWrap] = []
-    prekey_private_keys: list[PrekeyPrivateKeyReWrap] = []
+    pending_handshake_keys: list[PendingHandshakeKeyReWrap] = []

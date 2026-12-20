@@ -8,9 +8,9 @@ from app.db.database import get_db
 from app.models.user import User, MasterKeyVerifier, MasterKeyChallenge
 from app.models.crypto import (
     CryptoIdentity,
-    Prekey,
     FriendRequest,
     HandshakeMessage,
+    PendingHandshakeKey,
     Friendship,
 )
 from app.models.entry import Entry, ObjectMeta
@@ -298,14 +298,6 @@ async def delete_user(
     for item in result.scalars().all():
         await db.delete(item)
 
-    # Prekeys (as owner, and clear claimed_by references)
-    result = await db.execute(select(Prekey).where(Prekey.user_id == user_id))
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Clear claimed_by references on prekeys claimed by this user
-    await db.execute(delete(Prekey).where(Prekey.claimed_by == user_id))
-
     # Friend requests (as from or to)
     result = await db.execute(
         select(FriendRequest).where(
@@ -316,11 +308,17 @@ async def delete_user(
     friend_requests = result.scalars().all()
     friend_request_ids = [fr.friend_request_id for fr in friend_requests]
 
-    # Delete handshake messages referencing these friend requests first
+    # Delete handshake messages and wrapped pending keys referencing these
+    # friend requests first.
     if friend_request_ids:
         await db.execute(
             delete(HandshakeMessage).where(
                 HandshakeMessage.friend_request_id.in_(friend_request_ids)
+            )
+        )
+        await db.execute(
+            delete(PendingHandshakeKey).where(
+                PendingHandshakeKey.friend_request_id.in_(friend_request_ids)
             )
         )
 

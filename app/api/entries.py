@@ -1,21 +1,152 @@
 import json
 import base64
+import re
+import unicodedata
+import uuid
+from datetime import date, datetime, timezone
+from uuid import UUID
+
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, and_, tuple_
-from datetime import date, datetime
-from uuid import UUID
+from sqlalchemy import and_, delete, func, or_, select, tuple_
 
 from app.schemas import entries as schemas
 from app.schemas.core import StatusOk, UserSummary
 from app.db.database import get_db
 from app.models.user import User
-from app.models.entry import Entry, Share
+from app.models.entry import Entry, Share, Tag, entry_tags
 from app.models.crypto import Friendship
 from app.api.deps import get_current_user
 
 router = APIRouter(prefix="/entries", tags=["Entries"])
+
+MAX_TAGS_PER_ENTRY = 20
+MAX_TAG_LENGTH = 50
+
+
+def _normalize_tag(raw: str) -> tuple[str, str] | None:
+    """Return ``(display_name, normalized_name)`` or ``None`` if empty."""
+    name = unicodedata.normalize("NFKC", raw).strip()
+    name = re.sub(r"\s+", " ", name)
+    if not name:
+        return None
+    if len(name) > MAX_TAG_LENGTH:
+        name = name[:MAX_TAG_LENGTH].rstrip()
+    if not name:
+        return None
+    return name, name.casefold()
+
+
+def _normalize_tag_inputs(names: list[str]) -> list[tuple[str, str]]:
+    cleaned: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in names:
+        parsed = _normalize_tag(raw)
+        if not parsed:
+            continue
+        name, normalized = parsed
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        cleaned.append((name, normalized))
+        if len(cleaned) >= MAX_TAGS_PER_ENTRY:
+            break
+    return cleaned
+
+
+async def _ensure_tags(
+    db: AsyncSession, user_id: UUID, names: list[str]
+) -> list[Tag]:
+    """Resolve tag names to rows, creating missing tags for this user."""
+    cleaned = _normalize_tag_inputs(names)
+    if not cleaned:
+        return []
+
+    dialect = db.bind.dialect.name if db.bind is not None else ""
+    if dialect in ("postgresql", "sqlite"):
+        if dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+
+        now = datetime.now(timezone.utc)
+        await db.execute(
+            dialect_insert(Tag)
+            .values(
+                [
+                    {
+                        "tag_id": uuid.uuid4(),
+                        "user_id": user_id,
+                        "name": name,
+                        "normalized_name": normalized,
+                        "created_at": now,
+                    }
+                    for name, normalized in cleaned
+                ]
+            )
+            .on_conflict_do_nothing(index_elements=["user_id", "normalized_name"])
+        )
+    else:
+        for name, normalized in cleaned:
+            existing = (
+                await db.execute(
+                    select(Tag).where(
+                        Tag.user_id == user_id,
+                        Tag.normalized_name == normalized,
+                    )
+                )
+            ).scalar_one_or_none()
+            if not existing:
+                db.add(
+                    Tag(user_id=user_id, name=name, normalized_name=normalized)
+                )
+
+    await db.flush()
+
+    result = await db.execute(
+        select(Tag).where(
+            Tag.user_id == user_id,
+            Tag.normalized_name.in_([normalized for _, normalized in cleaned]),
+        )
+    )
+    by_normalized = {tag.normalized_name: tag for tag in result.scalars().all()}
+    return [
+        by_normalized[normalized]
+        for _, normalized in cleaned
+        if normalized in by_normalized
+    ]
+
+
+def _tag_names(entry: Entry) -> list[str]:
+    return sorted({tag.name for tag in entry.tags}, key=str.casefold)
+
+
+async def _delete_orphan_tags(db: AsyncSession, user_id: UUID) -> None:
+    """Remove this user's tags that are no longer attached to any entry."""
+    orphaned = ~(
+        select(entry_tags.c.tag_id)
+        .where(entry_tags.c.tag_id == Tag.tag_id)
+        .exists()
+    )
+    await db.execute(delete(Tag).where(Tag.user_id == user_id, orphaned))
+
+
+def _entry_to_list_item(
+    entry: Entry, owner: UserSummary | None = None
+) -> schemas.EntryListItem:
+    return schemas.EntryListItem(
+        entry_id=entry.entry_id,
+        title=entry.title,
+        starred=entry.starred,
+        occurred_on=entry.occurred_on,
+        visibility=entry.visibility,
+        word_count=entry.word_count,
+        tags=_tag_names(entry),
+        created_at=entry.created_at,
+        updated_at=entry.updated_at,
+        owner=owner,
+    )
 
 
 async def _entry_to_detail(entry: Entry, db: AsyncSession) -> schemas.EntryDetail:
@@ -55,6 +186,7 @@ async def _entry_to_detail(entry: Entry, db: AsyncSession) -> schemas.EntryDetai
         created_at=entry.created_at,
         updated_at=entry.updated_at,
         word_count=entry.word_count,
+        tags=_tag_names(entry),
         entry_key_wrapped_by_master=e_key,
         payload_manifest_cipher=manifest,
         payload_objects=schemas.EntryPayloadObjects(
@@ -81,6 +213,7 @@ async def create_entry(
         text_object_id=request.payload_objects.text_object_id,
         image_object_ids=[str(id) for id in request.payload_objects.image_object_ids],
     )
+    entry.tags = await _ensure_tags(db, current_user.id, request.tags)
 
     # Encryption fields: only set if provided (public entries have no encryption)
     if request.entry_key_wrapped_by_master:
@@ -115,6 +248,7 @@ async def list_entries(
     _from: date | None = Query(None, alias="from"),
     to: date | None = Query(None),
     starred: bool | None = Query(None),
+    tag: str | None = Query(None),
     sort: str = Query("occurred_on_desc"),
     limit: int = Query(20, ge=1, le=200),
     cursor: str | None = Query(None),
@@ -150,6 +284,20 @@ async def list_entries(
     if starred is not None:
         stmt = stmt.where(Entry.starred == starred)
 
+    if tag:
+        normalized = _normalize_tag(tag)
+        if normalized:
+            stmt = stmt.where(
+                Entry.entry_id.in_(
+                    select(entry_tags.c.entry_id)
+                    .join(Tag, Tag.tag_id == entry_tags.c.tag_id)
+                    .where(
+                        Tag.user_id == current_user.id,
+                        Tag.normalized_name == normalized[1],
+                    )
+                )
+            )
+
     if sort == "occurred_on_asc":
         stmt = stmt.order_by(Entry.occurred_on.asc(), Entry.created_at.asc())
     else:
@@ -176,7 +324,10 @@ async def list_entries(
             base64.urlsafe_b64encode(cursor_payload.encode()).rstrip(b"=").decode()
         )
 
-    return schemas.ListEntriesResponse(entries=entries, next_cursor=next_cursor)
+    return schemas.ListEntriesResponse(
+        entries=[_entry_to_list_item(entry) for entry in entries],
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/friends", response_model=schemas.ListEntriesResponse)
@@ -217,22 +368,9 @@ async def list_friends_entries(
     result = await db.execute(stmt)
     entries = result.scalars().all()
 
-    # Build EntryListItem with owner info
-    items = []
-    for entry in entries:
-        items.append(
-            schemas.EntryListItem(
-                entry_id=entry.entry_id,
-                title=entry.title,
-                starred=entry.starred,
-                occurred_on=entry.occurred_on,
-                visibility=entry.visibility,
-                word_count=entry.word_count,
-                created_at=entry.created_at,
-                updated_at=entry.updated_at,
-            )
-        )
-    return schemas.ListEntriesResponse(entries=items)
+    return schemas.ListEntriesResponse(
+        entries=[_entry_to_list_item(entry) for entry in entries]
+    )
 
 
 class ShareKeyResponse(BaseModel):
@@ -344,6 +482,27 @@ async def list_entry_dates(
     return schemas.EntryDatesResponse(dates=dates)
 
 
+@router.get("/tags", response_model=schemas.TagListResponse)
+async def list_tags(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List the current user's tags with usage counts (most used first)."""
+    stmt = (
+        select(Tag.name, func.count(entry_tags.c.entry_id).label("count"))
+        .select_from(Tag)
+        .join(entry_tags, entry_tags.c.tag_id == Tag.tag_id)
+        .join(Entry, Entry.entry_id == entry_tags.c.entry_id)
+        .where(Tag.user_id == current_user.id, Entry.user_id == current_user.id)
+        .group_by(Tag.tag_id, Tag.name)
+        .order_by(func.count(entry_tags.c.entry_id).desc(), Tag.name.asc())
+    )
+    rows = (await db.execute(stmt)).all()
+    return schemas.TagListResponse(
+        tags=[schemas.TagCount(name=name, count=count) for name, count in rows]
+    )
+
+
 @router.get("/public", response_model=schemas.ListEntriesResponse)
 async def list_public_entries(
     limit: int = Query(50, ge=1, le=200),
@@ -359,7 +518,9 @@ async def list_public_entries(
     result = await db.execute(stmt)
     entries = result.scalars().all()
 
-    return schemas.ListEntriesResponse(entries=entries)
+    return schemas.ListEntriesResponse(
+        entries=[_entry_to_list_item(entry) for entry in entries]
+    )
 
 
 @router.get("/{entry_id}", response_model=schemas.EntryDetail)
@@ -422,6 +583,13 @@ async def patch_entry(
         entry.occurred_on = request.occurred_on
     if request.visibility is not None:
         entry.visibility = request.visibility
+    if request.tags is not None:
+        entry.tags = await _ensure_tags(db, current_user.id, request.tags)
+        # Relationship-only changes do not bump the row, but clients use
+        # updated_at to decide whether to refresh local search indexes.
+        entry.updated_at = datetime.now(timezone.utc)
+        await db.flush()
+        await _delete_orphan_tags(db, current_user.id)
 
     # When switching to public, clear encryption fields so public viewers
     # can read the entry without needing a decryption key.
@@ -459,7 +627,10 @@ async def delete_entry(
             status_code=status.HTTP_404_NOT_FOUND, detail="Entry not found"
         )
 
+    # The loaded `entry.tags` relationship lets the ORM clear association rows.
     await db.delete(entry)
+    await db.flush()
+    await _delete_orphan_tags(db, current_user.id)
     await db.commit()
     return StatusOk()
 

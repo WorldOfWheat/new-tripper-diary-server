@@ -38,7 +38,7 @@ COMMIT_HASH = _get_commit_hash()
 from app.api import (
     auth,
     me,
-    prekeys,
+    identity,
     objects,
     entries,
     friends,
@@ -158,7 +158,7 @@ app.add_middleware(
 # Include Routers
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(me.router, prefix="/api/v1")
-app.include_router(prekeys.router, prefix="/api/v1")
+app.include_router(identity.router, prefix="/api/v1")
 app.include_router(objects.router, prefix="/api/v1")
 app.include_router(entries.router, prefix="/api/v1")
 app.include_router(friends.router, prefix="/api/v1")

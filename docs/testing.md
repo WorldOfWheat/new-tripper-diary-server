@@ -50,11 +50,12 @@ always wins.
 | `tests/test_passkey.py` | WebAuthn registration/login, credential list/rename/delete |
 | `tests/test_me*.py` | Profile, master-key verify/verifier/change, re-key, login history, Telegram link |
 | `tests/test_deps.py` | Token parsing, IP resolution, auth dependency edge cases |
-| `tests/test_prekeys.py` | Prekey upload/claim, append-only private keys, re-key re-wrap |
+| `tests/test_friends_and_shares.py` | Identity lookup, `handshake-v3` relay, friend accept, entry sharing |
 | `tests/test_entries*.py` | CRUD, cursor pagination, filters, dates, public/friends listings, share keys |
 | `tests/test_objects*.py` | Presign upload/commit/download, authorization matrix |
 | `tests/test_friends*.py`, `test_friend_key_api.py` | Search, requests, handshake, safety codes, signatures |
 | `tests/test_friend_secrets.py` | Wrapped shared-secret CRUD |
+| `tests/test_pending_handshake_keys.py` | Wrapped `EK_A` upload, outgoing list, completion/reject/expiry deletion, re-key |
 | `tests/test_shares.py` | Share creation and incoming listing |
 | `tests/test_admin.py` | User deletion cascade, audit log, Telegram webhook admin, S3 orphans |
 | `tests/test_audit_logger.py` | Hash chain, HMAC verification, tailing |

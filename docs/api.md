@@ -105,8 +105,12 @@ Sliding window, per client IP **and** path prefix (1-minute windows):
 | `/me/telegram`, `/me` | 20 / 60 |
 | `/telegram` (webhook) | 300 |
 | `/admin` | 30 |
-| `/entries`, `/objects`, `/friends`, `/prekeys`, `/shares` | 60 |
+| `/entries`, `/objects`, `/friends`, `/identity`, `/shares` | 60 |
 | anything else under `/api/v1` | 120 |
+
+`X-Forwarded-For` and `X-Real-IP` are only trusted when
+`TRUST_PROXY_HEADERS=true`. Enable it only behind a proxy that overwrites those
+headers; otherwise clients can spoof their IP and bypass rate limits.
 
 ---
 
@@ -150,27 +154,22 @@ login paths, rendered in the user's stored `locale`.
 | GET | `/me/master-key/challenge` | user | Issue a short-lived challenge for master-key proof |
 | POST | `/me/master-key/verify` | user | Verify proof of the Master Key |
 | POST | `/me/master-key/verifier` | user | Create/update the Argon2id verifier (KDF params, salt, verifier) |
-| POST | `/me/re-key` | user | Change Master Key: re-wrap identity + prekey private keys in one transaction |
+| POST | `/me/re-key` | user | Change Master Key: re-wrap identity, entry keys, friend secrets, and pending-handshake keys in one transaction |
 | GET | `/me/crypto-identity` | user | Public identity keys + wrapped private bundle |
 | PUT | `/me/crypto-identity` | user | Upsert identity (versioned, public keys plaintext) |
 | POST | `/me/telegram/request-link` | user | Create a one-time link code (503 if bot unconfigured) |
 | GET | `/me/telegram/status` | user | Link status / chat id |
 | POST | `/me/telegram/unlink` | user | Unlink Telegram |
 
-## Prekeys
+## Identity — `/identity`
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
-| POST | `/me/prekeys` | user | Upload public prekeys (id, public key, signature) |
-| GET | `/me/prekeys/status` | user | Remaining/unclaimed prekey counts |
-| GET | `/prekeys/identity/{user_id}` | user | Fetch a user's public identity |
-| POST | `/prekeys/claim` | user | Atomically claim one unclaimed prekey of a target user |
-| POST | `/me/prekey-private-keys` | user | **Append-only** upload of wrapped prekey private keys (`ON CONFLICT DO NOTHING`) |
-| GET | `/me/prekey-private-keys` | user | List all wrapped prekey private keys (re-key support) |
-| GET | `/me/prekey-private-keys/{prekey_id}` | user | Fetch one wrapped prekey private key |
+| GET | `/identity/{user_id}` | user | Fetch a user's public identity: `identity_version`, Ed25519 signing key, X25519 agreement key, display name |
 
-Append-only semantics mean a stale device can never clobber another device's
-prekey private keys.
+There are no prekeys in the interactive handshake design. The client fetches this
+record for the other party, then exchanges ephemeral keys through
+`/friends/requests/{id}/handshake-messages`.
 
 ## Objects / S3 — `/objects`
 
@@ -209,17 +208,37 @@ the server cannot re-wrap a master-key-wrapped key.
 | ------ | ---- | ---- | ----------- |
 | POST | `/friends/search` | user | Case-insensitive partial email search (max 10, excludes self) |
 | GET | `/friends` | user | List accepted friends |
-| POST | `/friends/requests` | user | Create a friend request |
+| POST | `/friends/requests` | user | Create a friend request; may include a Master-Key-wrapped ephemeral private key |
 | GET | `/friends/requests/incoming` | user | Pending incoming requests |
+| GET | `/friends/requests/outgoing` | user | Pending/active outgoing requests, for cross-device handshake recovery |
 | POST | `/friends/requests/{id}/accept` | user | Accept a request, create the friendship |
 | POST | `/friends/requests/{id}/reject` | user | Reject a request |
-| GET | `/friends/requests/{id}/handshake-messages` | user | Fetch relayed handshake messages |
-| POST | `/friends/requests/{id}/handshake-messages` | user | Post a handshake message (ciphertext + signature) |
+| GET | `/friends/requests/{id}/handshake-messages` | user | Fetch relayed handshake messages (participants only) |
+| POST | `/friends/requests/{id}/handshake-messages` | user | Post a handshake message (participants only) |
+| GET | `/friends/requests/{id}/ephemeral-key` | user | Fetch the initiator's wrapped pending ephemeral key (initiator only) |
+| PUT | `/friends/requests/{id}/ephemeral-key` | user | Upload or replace the wrapped ephemeral key (initiator only; used for legacy/retry) |
+| DELETE | `/friends/requests/{id}/ephemeral-key` | user | Delete the wrapped ephemeral key after completing the handshake (initiator only) |
 | DELETE | `/friends/{friendship_id}` | user | Remove a friend |
 
-Handshake messages carry `sender_ephemeral_public_key_b64`,
-`recipient_prekey_id` (optional for legacy identity-key handshakes), wrapped
-`payload`, and an Ed25519 `signature_b64`. The server relays them verbatim.
+Handshake messages carry `type` (`handshake-v3`),
+`sender_identity_version`, `sender_ephemeral_public_key_b64`, an optional wrapped
+`payload_cipher` (the responder's reply only), and an Ed25519 `signature_b64`.
+
+- The server relays the cryptographic payload verbatim; it cannot verify the
+  transcript signature. Clients must do that.
+- A duplicate pending/active request between the same pair returns `409`.
+  `accept`/`reject` on a non-pending request also returns `409`.
+- `GET`/`POST` handshake-messages require the caller to be the sender or
+  recipient; otherwise they return `404` to avoid leaking request existence.
+- The initiator may upload `wrapped_ephemeral_private_key` (a `CipherEnvelope`
+  wrapped with the Master Key) when creating a request. The server stores it in
+  `pending_handshake_keys` for 30 days so the initiator can complete the
+  handshake on another device. A client that started a request before this
+  feature existed can upload its wrapped key later with
+  `PUT /friends/requests/{id}/ephemeral-key`. It is deleted when the initiator
+  completes the handshake, when the recipient rejects the request, when the
+  friendship is removed, or when the TTL expires. Only the initiator can fetch
+  it.
 
 ## Friend secrets — `/friend-secrets`
 

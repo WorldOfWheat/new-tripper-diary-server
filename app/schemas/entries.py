@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from uuid import UUID
 from datetime import datetime, date
 from typing import Literal
@@ -16,6 +16,7 @@ class CreateEntryRequest(BaseModel):
     occurred_on: date
     visibility: Literal["private", "friends", "public"] = "private"
     word_count: int = 0
+    tags: list[str] = Field(default_factory=list)
     entry_key_wrapped_by_master: CipherEnvelope | None = None
     payload_manifest_cipher: CipherEnvelope | None = None
     payload_objects: EntryPayloadObjects
@@ -34,6 +35,7 @@ class EntryListItem(BaseModel):
     occurred_on: date
     visibility: str = "private"
     word_count: int = 0
+    tags: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     owner: UserSummary | None = None
@@ -47,6 +49,7 @@ class EntryDetail(BaseModel):
     occurred_on: date
     visibility: str = "private"
     word_count: int = 0
+    tags: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     entry_key_wrapped_by_master: CipherEnvelope | None = None
@@ -76,11 +79,22 @@ class EntryDatesResponse(BaseModel):
     dates: list[date]
 
 
+class TagCount(BaseModel):
+    name: str
+    count: int
+
+
+class TagListResponse(BaseModel):
+    tags: list[TagCount]
+
+
 class PatchEntryRequest(BaseModel):
     title: str | None = None
     starred: bool | None = None
     occurred_on: date | None = None
     visibility: Literal["private", "friends", "public"] | None = None
+    # `None` leaves tags untouched; a list (including an empty list) replaces them.
+    tags: list[str] | None = None
 
 
 class ReplaceEntryPayloadRequest(BaseModel):

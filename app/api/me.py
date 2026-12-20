@@ -194,7 +194,7 @@ async def re_key(
 
     # 4. Batch update all entry keys (re-wrapped with new master key)
     from app.models.entry import Entry as EntryModel
-    from app.models.crypto import FriendSecret
+    from app.models.crypto import FriendSecret, PendingHandshakeKey
 
     if request.entries:
         entry_map = {str(e.entry_id): e for e in request.entries}
@@ -228,26 +228,24 @@ async def re_key(
                 fs.nonce_b64 = rewrapped.nonce_b64
                 fs.version = rewrapped.version
 
-    # 6. Batch update all prekey private keys (re-wrapped with new master key).
-    # These live in their own append-only table, so they must be re-wrapped
-    # explicitly — otherwise they stay encrypted with the old master key.
-    if request.prekey_private_keys:
-        from app.models.crypto import PrekeyPrivateKey
-
-        pk_map = {p.prekey_id: p for p in request.prekey_private_keys}
+    # 6. Batch update wrapped pending-handshake ephemeral keys
+    if request.pending_handshake_keys:
+        key_map = {
+            str(k.friend_request_id): k for k in request.pending_handshake_keys
+        }
         result = await db.execute(
-            select(PrekeyPrivateKey).where(
-                PrekeyPrivateKey.user_id == current_user.id,
-                PrekeyPrivateKey.prekey_id.in_(list(pk_map.keys())),
+            select(PendingHandshakeKey).where(
+                PendingHandshakeKey.user_id == current_user.id
             )
         )
-        for pk in result.scalars().all():
-            rewrapped = pk_map.get(pk.prekey_id)
+        for row in result.scalars().all():
+            rewrapped = key_map.get(str(row.friend_request_id))
             if rewrapped:
-                pk.ciphertext_b64 = rewrapped.ciphertext_b64
-                pk.alg = rewrapped.alg
-                pk.nonce_b64 = rewrapped.nonce_b64
-                pk.version = rewrapped.version
+                row.ciphertext_b64 = rewrapped.ciphertext_b64
+                row.alg = rewrapped.alg
+                row.nonce_b64 = rewrapped.nonce_b64
+                row.aad_b64 = rewrapped.aad_b64
+                row.version = rewrapped.version
 
     await db.commit()
     return StatusOk()

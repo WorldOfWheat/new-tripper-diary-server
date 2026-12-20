@@ -117,16 +117,19 @@ GITHUB_USER_URL = "https://api.github.com/user"
 GITHUB_USER_EMAILS_URL = "https://api.github.com/user/emails"
 GITHUB_SCOPE = ["user:email"]
 
-# Keycloak uses OpenID Connect discovery
-KEYCLOAK_SCOPE = ["openid", "profile", "email"]
+# Third-party OAuth uses OpenID Connect discovery
+OIDC_SCOPE = ["openid", "profile", "email"]
+
+# Provider id used before the generic OIDC rename. Kept for reading existing rows.
+LEGACY_OIDC_PROVIDER = "keycloak"
 
 
-async def _discover_keycloak_config() -> dict[str, Any] | None:
-    """Fetch the OpenID Connect discovery document from Keycloak."""
-    if not settings.KEYCLOAK_ISSUER_URL:
+async def _discover_oidc_config() -> dict[str, Any] | None:
+    """Fetch the OpenID Connect discovery document from the configured issuer."""
+    if not settings.OIDC_ISSUER_URL:
         return None
     discovery_url = (
-        f"{settings.KEYCLOAK_ISSUER_URL.rstrip('/')}/.well-known/openid-configuration"
+        f"{settings.OIDC_ISSUER_URL.rstrip('/')}/.well-known/openid-configuration"
     )
     try:
         async with httpx.AsyncClient() as client:
@@ -134,19 +137,19 @@ async def _discover_keycloak_config() -> dict[str, Any] | None:
             resp.raise_for_status()
             return resp.json()
     except Exception as e:
-        logger.warning("Failed to fetch Keycloak OIDC discovery: %s", e)
+        logger.warning("Failed to fetch OIDC discovery: %s", e)
         return None
 
 
-def _build_keycloak_auth_url(redirect_uri: str, oidc_config: dict) -> str:
-    """Build the Keycloak authorization URL using OIDC discovery."""
+def _build_oidc_auth_url(redirect_uri: str, oidc_config: dict) -> str:
+    """Build the third-party OAuth authorization URL using OIDC discovery."""
     session = OAuth2Session(
-        client_id=settings.KEYCLOAK_CLIENT_ID,
+        client_id=settings.OIDC_CLIENT_ID,
         redirect_uri=redirect_uri,
-        scope=KEYCLOAK_SCOPE,
+        scope=OIDC_SCOPE,
     )
     auth_endpoint = oidc_config["authorization_endpoint"]
-    state = _generate_oauth_state("keycloak")
+    state = _generate_oauth_state("oidc")
     auth_url, _state = session.authorization_url(
         auth_endpoint,
         state=state,
@@ -154,18 +157,18 @@ def _build_keycloak_auth_url(redirect_uri: str, oidc_config: dict) -> str:
     return auth_url
 
 
-async def _exchange_keycloak_token(
+async def _exchange_oidc_token(
     code: str, redirect_uri: str, oidc_config: dict
 ) -> dict[str, Any]:
-    """Exchange authorization code for tokens + fetch userinfo from Keycloak."""
+    """Exchange authorization code for tokens + fetch userinfo from the OIDC provider."""
     session = OAuth2Session(
-        client_id=settings.KEYCLOAK_CLIENT_ID,
+        client_id=settings.OIDC_CLIENT_ID,
         redirect_uri=redirect_uri,
     )
     token_endpoint = oidc_config["token_endpoint"]
     session.fetch_token(
         token_endpoint,
-        client_secret=settings.KEYCLOAK_CLIENT_SECRET,
+        client_secret=settings.OIDC_CLIENT_SECRET,
         code=code,
     )
     # Fetch userinfo from the OIDC userinfo endpoint
@@ -285,18 +288,14 @@ async def get_oauth_providers():
         )
         providers.append(schemas.OAuthProvider(provider="github", auth_url=auth_url))
     if (
-        settings.KEYCLOAK_CLIENT_ID
-        and settings.KEYCLOAK_REDIRECT_URI
-        and settings.KEYCLOAK_ISSUER_URL
+        settings.OIDC_CLIENT_ID
+        and settings.OIDC_REDIRECT_URI
+        and settings.OIDC_ISSUER_URL
     ):
-        oidc_config = await _discover_keycloak_config()
+        oidc_config = await _discover_oidc_config()
         if oidc_config:
-            auth_url = _build_keycloak_auth_url(
-                settings.KEYCLOAK_REDIRECT_URI, oidc_config
-            )
-            providers.append(
-                schemas.OAuthProvider(provider="keycloak", auth_url=auth_url)
-            )
+            auth_url = _build_oidc_auth_url(settings.OIDC_REDIRECT_URI, oidc_config)
+            providers.append(schemas.OAuthProvider(provider="oidc", auth_url=auth_url))
     return schemas.OAuthProvidersResponse(
         providers=providers,
         registration_enabled=settings.REGISTRATION_ENABLED,
@@ -329,13 +328,18 @@ async def _create_token_pair(user: User, db: AsyncSession) -> tuple[str, str, in
 
 
 def _get_client_ip(request: Request) -> str:
-    """Extract client IP from request, respecting proxies."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip.strip()
+    """Extract client IP from request.
+
+    Forwarding headers are only trusted when TRUST_PROXY_HEADERS is enabled.
+    Otherwise any client can spoof X-Forwarded-For and bypass rate limits.
+    """
+    if settings.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        real_ip = request.headers.get("X-Real-IP")
+        if real_ip:
+            return real_ip.strip()
     client = request.client
     if client:
         return client.host
@@ -388,29 +392,29 @@ async def oauth_callback(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="OAuth provider returned an error. Please try again later.",
             )
-    elif request.provider == "keycloak":
+    elif request.provider == "oidc":
         if (
-            not settings.KEYCLOAK_CLIENT_ID
-            or not settings.KEYCLOAK_CLIENT_SECRET
-            or not settings.KEYCLOAK_ISSUER_URL
+            not settings.OIDC_CLIENT_ID
+            or not settings.OIDC_CLIENT_SECRET
+            or not settings.OIDC_ISSUER_URL
         ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Keycloak OAuth is not configured",
+                detail="Third-party OAuth is not configured",
             )
-        oidc_config = await _discover_keycloak_config()
+        oidc_config = await _discover_oidc_config()
         if not oidc_config:
             await _record_failed_login(db, ip, auth_method)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Failed to fetch Keycloak OIDC configuration",
+                detail="Failed to fetch OIDC configuration",
             )
         try:
-            userinfo = await _exchange_keycloak_token(
+            userinfo = await _exchange_oidc_token(
                 request.code, request.redirect_uri, oidc_config
             )
         except Exception as e:
-            logger.error("Keycloak token exchange failed: %s", e)
+            logger.error("OIDC token exchange failed: %s", e)
             await _record_failed_login(db, ip, auth_method)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -439,10 +443,14 @@ async def oauth_callback(
             detail="Unsupported OAuth provider.",
         )
 
-    # Check if oauth account exists
+    # Check if oauth account exists. Generic OIDC also reads the legacy provider
+    # id so accounts created before the rename keep resolving to the same user.
+    provider_values = [request.provider]
+    if request.provider == "oidc":
+        provider_values.append(LEGACY_OIDC_PROVIDER)
     result = await db.execute(
         select(OAuthAccount).where(
-            OAuthAccount.provider == request.provider,
+            OAuthAccount.provider.in_(provider_values),
             OAuthAccount.sub == userinfo["sub"],
         )
     )
@@ -478,6 +486,9 @@ async def oauth_callback(
         await db.refresh(user)
         onboarding_required = True
     else:
+        # Normalize the legacy provider id on first login after the rename.
+        if oauth_acc.provider != request.provider:
+            oauth_acc.provider = request.provider
         # Get user
         result = await db.execute(select(User).where(User.id == oauth_acc.user_id))
         user = result.scalar_one()

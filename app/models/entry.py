@@ -1,8 +1,20 @@
 import uuid
 from datetime import datetime, date, timezone
-from sqlalchemy import String, Integer, DateTime, Date, ForeignKey, Uuid, Boolean
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Table,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .base import Base
 
 # Register SQLite JSONB compiler so the app works with SQLite (e.g. for testing)
@@ -31,6 +43,50 @@ class ObjectMeta(Base):
     )  # presigned, committed
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+entry_tags = Table(
+    "entry_tags",
+    Base.metadata,
+    Column(
+        "entry_id",
+        Uuid,
+        ForeignKey("entries.entry_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column(
+        "tag_id",
+        Uuid,
+        ForeignKey("tags.tag_id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Index("ix_entry_tags_entry_id", "entry_id"),
+    Index("ix_entry_tags_tag_id", "tag_id"),
+)
+
+
+class Tag(Base):
+    """A user-scoped plaintext tag.
+
+    Tags are metadata (like `title`) and are therefore visible to the server,
+    which lets the API filter and aggregate them. Tag bodies remain encrypted.
+    """
+
+    __tablename__ = "tags"
+
+    tag_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(50))
+    normalized_name: Mapped[str] = mapped_column(String(50))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "normalized_name", name="uq_tags_user_normalized_name"
+        ),
     )
 
 
@@ -67,6 +123,8 @@ class Entry(Base):
 
     text_object_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     image_object_ids: Mapped[list] = mapped_column(JSONB)
+
+    tags: Mapped[list[Tag]] = relationship(secondary=entry_tags, lazy="selectin")
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
