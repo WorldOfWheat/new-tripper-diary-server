@@ -37,7 +37,7 @@ the front, so the **last** `add_middleware` call is the outermost layer:
 | ----- | ---------- | -------------- |
 | 1 | `CORSMiddleware` | Credentialed CORS against `CORS_ORIGINS`; answers preflight |
 | 2 | `SecurityHeadersMiddleware` | HSTS, CSP, `X-Frame-Options`, `nosniff`, `Cache-Control: no-store`, … |
-| 3 | `RateLimitMiddleware` | In-memory sliding-window limits per client IP + path prefix |
+| 3 | `RateLimitMiddleware` | In-memory sliding-window limits keyed by client IP + full request path (limit selected by path prefix) |
 | 4 | `RequestLogMiddleware` | Structured request/response logging |
 | — | Router / handlers | Auth, business logic, DB, presigning |
 
@@ -57,7 +57,7 @@ that raise an explicit `{"error": {...}}` dict keep their code.
 `app/main.py` defines an `asynccontextmanager` lifespan:
 
 1. `perform_startup_checks()` — logs commit hash and which integrations
-   (OAuth providers, S3, SMTP, Telegram, Keycloak) are configured.
+   (OAuth providers including OIDC, S3, SMTP, Telegram) are configured.
 2. `Base.metadata.create_all` — development convenience only. It is skipped
    when `ENV=production`; production schema changes go through **Alembic**, and
    the Docker command runs `alembic upgrade head` before uvicorn.
@@ -65,8 +65,9 @@ that raise an explicit `{"error": {...}}` dict keep their code.
 4. On shutdown, cancels the cleanup task.
 
 The cleanup task deletes expired `master_key_challenges`, expired/revoked
-`refresh_tokens`, expired `telegram_link_codes`, and trims `login_records` to the
-most recent 200 per user.
+`refresh_tokens`, expired `telegram_link_codes`, expired
+`pending_handshake_keys` (TTL), and trims `login_records` to the most recent 200
+per user.
 
 ## Layers
 
@@ -98,6 +99,8 @@ erDiagram
     users ||--o{ entries : "owns"
     users ||--o{ friend_requests : "sends/receives"
     users ||--o{ friendships : "participates"
+    users ||--o{ tags : "owns"
+    entries }o--o{ tags : "entry_tags"
     friend_requests ||--o{ handshake_messages : "relays"
     friend_requests ||--o| pending_handshake_keys : "wrapped ephemeral key"
 ```
@@ -107,7 +110,7 @@ erDiagram
 | Table | Purpose |
 | ----- | ------- |
 | `users` | Account, display name, avatar, `token_version`, `telegram_chat_id`, `locale` (`en` / `zh-TW`) |
-| `oauth_accounts` | `(provider, sub) → user` mapping for Google / GitHub / Keycloak |
+| `oauth_accounts` | `(provider, sub) → user` mapping for Google / GitHub / OIDC (e.g. Keycloak) |
 | `passkey_credentials` | WebAuthn credential id, public key, sign counter, display name |
 | `refresh_tokens` | Refresh JWT `jti`, expiry, revocation timestamp |
 | `login_records` | IP + auth method + success flag (drives login history & notifications) |
@@ -127,6 +130,7 @@ erDiagram
 | Table | Purpose |
 | ----- | ------- |
 | `entries` | Metadata + wrapped entry key + wrapped payload manifest. Crypto columns nullable so public entries can be plaintext |
+| `tags` / `entry_tags` | User-scoped plaintext tag names (normalized/casefolded) and their entry associations |
 | `object_meta` | S3 object metadata: kind, content type, size, SHA-256, `presigned`/`committed` |
 | `shares` | Entry key wrapped for a recipient, optional wrapped note, revocation timestamp |
 

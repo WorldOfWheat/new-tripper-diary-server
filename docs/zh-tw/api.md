@@ -33,9 +33,9 @@
 | ------ | -------- | ---- |
 | `validation_error` | 422 | 請求 body/query 驗證失敗 |
 | `bad_request` | 400 | cursor 格式錯誤或其他 malformed 請求 |
-| `unauthorized` | 401 | 缺少或無效的 access token |
-| `invalid_token` | 401 | token 無法解碼，或使用者已不存在 |
-| `token_expired` | 401 | access token 過期，需 refresh 或重新登入 |
+| `unauthorized` | 401 | 缺少、無效或已過期的 access token |
+| `invalid_token` | 401 | refresh token 格式錯誤、類型錯誤，或使用者已不存在 |
+| `token_expired` | 401 | 因 `token_version` 變更而使 access token 失效（session 已失效） |
 | `token_revoked` | 401 | refresh token 已撤銷（登出/輪替） |
 | `forbidden` | 403 | 已認證但無權限（admin 或 ownership） |
 | `not_found` | 404 | 資源不存在或呼叫者不可見 |
@@ -64,10 +64,11 @@
 | `GET /friends/requests/incoming` | 20 | 200 |
 | `GET /friends/requests/{id}/handshake-messages` | 50 | 200 |
 
-`GET /entries` 也接受 `from`、`to`、`starred`、`sort`（預設
-`occurred_on_desc`）。`occurred_on` 是不含時間與時區的日期；
-`created_at`/`updated_at` 是 UTC ISO-8601 時間。API 對 title 或密文字段沒有
-明確長度上限——請在反向代理設定 body 大小限制。
+`GET /entries` 也接受 `from`、`to`、`starred`、`tag`、`sort`（預設
+`occurred_on_desc`，或 `occurred_on_asc`）。`occurred_on` 是不含時間與時區的日期；
+`created_at`/`updated_at` 是 UTC ISO-8601 時間。API schema 沒有明確長度限制：
+`title` 欄位為 1024 字元、標籤名稱 50 字元，密文字段則為無上限 text——請在反向
+代理設定 body 大小限制。
 
 ### 密文信封
 
@@ -87,7 +88,8 @@
 
 ### 限流
 
-滑動視窗，以 client IP **與**路徑前綴為單位（1 分鐘視窗）：
+滑動視窗，以 client IP **與**完整請求路徑為 key（1 分鐘視窗）。限制值依下表
+路徑前綴選擇，但每個不同的請求路徑（包含只有 `{id}` 不同的路徑）各自計數：
 
 | 前綴 | 上限 |
 | ---- | ---- |
@@ -118,7 +120,7 @@
 
 | Method | Path | Auth | 說明 |
 | ------ | ---- | ---- | ---- |
-| GET | `/auth/oauth/providers` | 公開 | 列出已設定的 provider（`google`、`github`、`keycloak`）與授權 URL。Keycloak 只有在 OIDC discovery 成功時才會出現 |
+| GET | `/auth/oauth/providers` | 公開 | 列出已設定的 provider（`google`、`github`、`oidc`）與授權 URL。`oidc` 只有在 OIDC discovery 成功時才會出現 |
 | POST | `/auth/oauth/callback` | 公開 | 交換 OAuth code、建立/更新使用者、設定認證 cookie、記錄登入 |
 | POST | `/auth/refresh` | refresh cookie | 輪換 refresh token（舊 `jti` 撤銷）並簽發新的 access token |
 | POST | `/auth/logout` | cookie | 撤銷 refresh token 並清除認證 cookie |
@@ -178,20 +180,23 @@
 
 | Method | Path | Auth | 說明 |
 | ------ | ---- | ---- | ---- |
-| POST | `/entries` | 使用者 | 建立日記（中介資料 + 包裝 key + 包裝 manifest + 物件 id） |
-| GET | `/entries` | 使用者 | 列出自己的日記；`from`、`to`、`starred`、`sort`、`limit`、`cursor` |
-| GET | `/entries/friends` | 使用者 | 列出朋友可見、來自朋友的日記 |
+| POST | `/entries` | 使用者 | 建立日記（中介資料 + 標籤 + 包裝 key + 包裝 manifest + 物件 id） |
+| GET | `/entries` | 使用者 | 列出自己的日記；`from`、`to`、`starred`、`tag`、`sort`、`limit`、`cursor` |
+| GET | `/entries/friends` | 使用者 | 列出友誼建立後、朋友可見或公開的日記 |
 | GET | `/entries/public` | 公開 | 列出公開日記 |
 | GET | `/entries/dates` | 使用者 | 供行事曆標記的日記日期 |
+| GET | `/entries/tags` | 使用者 | 列出呼叫者的標籤與使用次數 |
 | GET | `/entries/share-key/{entry_id}` | 使用者 | 回傳為呼叫者包裝的 entry key（分享收件者） |
-| GET | `/entries/{entry_id}` | 使用者 | 日記詳情（擁有者、中介資料、包裝 key/manifest、物件 id） |
-| PATCH | `/entries/{entry_id}` | 使用者 | 僅更新中介資料（`title`、`starred`、`occurred_on`、`visibility`） |
+| GET | `/entries/{entry_id}` | 使用者 | 日記詳情（擁有者、中介資料、標籤、包裝 key/manifest、物件 id） |
+| PATCH | `/entries/{entry_id}` | 使用者 | 更新中介資料（`title`、`starred`、`occurred_on`、`visibility`、`tags`）；切換為 `public` 會清除加密 key/manifest 欄位 |
 | PUT | `/entries/{entry_id}/payload` | 使用者 | 替換包裝後的 entry key + manifest + 物件 id |
 | DELETE | `/entries/{entry_id}` | 使用者 | 刪除日記 |
 
 `visibility` 為 `private`、`friends` 或 `public`。公開日記可省略密碼欄位，伺服器
-會原樣儲存其 payload。對於 `friends` 日記，擁有者必須已為收件者建立 `Share`
-紀錄（包裝後的 entry key）——伺服器無法重新包裝以 Master Key 包裝的 key。
+會原樣儲存其 payload。標籤是以使用者為範圍的明文中介資料；更新標籤會更新
+`updated_at`，讓用戶端重建本機搜尋索引。對於 `friends` 日記，擁有者必須已為收件者
+建立 `Share` 紀錄（包裝後的 entry key）——伺服器無法重新包裝以 Master Key 包裝的
+key。
 
 ## 朋友 — `/friends`
 

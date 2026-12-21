@@ -104,10 +104,12 @@ a metrics exporter before scaling beyond a single instance.
 
 ## Rate limiting behind a proxy
 
-The limiter is in-memory and keyed by client IP. Ensure the reverse proxy sets
-`X-Forwarded-For` and that the proxy itself is trusted; otherwise clients can
-spoof the header. With multiple workers or replicas, enforce global limits at
-the edge (nginx `limit_req`, Cloudflare, or an API gateway).
+The limiter is in-memory and keyed by client IP + full request path (the limit
+value is selected by path prefix). Forwarding headers are only trusted when
+`TRUST_PROXY_HEADERS=true`, so enable it only behind a proxy that overwrites
+`X-Forwarded-For` / `X-Real-IP`; otherwise clients can spoof the header. With
+multiple workers or replicas, enforce global limits at the edge (nginx
+`limit_req`, Cloudflare, or an API gateway).
 
 ## Data lifecycle and deletion
 

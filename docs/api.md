@@ -35,9 +35,9 @@ stripped).
 | ------ | -------------- | ------- |
 | `validation_error` | 422 | Request body/query failed validation |
 | `bad_request` | 400 | Invalid cursor or otherwise malformed request |
-| `unauthorized` | 401 | Missing or invalid access token |
-| `invalid_token` | 401 | Token cannot be decoded or user no longer exists |
-| `token_expired` | 401 | Access token expired; refresh or sign in again |
+| `unauthorized` | 401 | Missing, invalid, or expired access token |
+| `invalid_token` | 401 | Refresh token is malformed, wrong type, or its user no longer exists |
+| `token_expired` | 401 | Access token is stale because `token_version` changed (session invalidated) |
 | `token_revoked` | 401 | Refresh token was revoked (logout/rotation) |
 | `forbidden` | 403 | Authenticated but not allowed (admin or ownership check) |
 | `not_found` | 404 | Resource does not exist or is not visible to the caller |
@@ -68,11 +68,12 @@ does not provide stable pagination.
 | `GET /friends/requests/incoming` | 20 | 200 |
 | `GET /friends/requests/{id}/handshake-messages` | 50 | 200 |
 
-`GET /entries` also accepts `from`, `to`, `starred`, and `sort`
-(`occurred_on_desc` by default). `occurred_on` is a date without a time or
-timezone; `created_at`/`updated_at` are UTC ISO-8601 timestamps. The API does
-not impose explicit maximum lengths on titles or ciphertext fields — set
-body-size limits at the reverse proxy.
+`GET /entries` also accepts `from`, `to`, `starred`, `tag`, and `sort`
+(`occurred_on_desc` by default, or `occurred_on_asc`). `occurred_on` is a date
+without a time or timezone; `created_at`/`updated_at` are UTC ISO-8601
+timestamps. The API schema does not enforce explicit maximum lengths: the
+`title` column holds 1024 characters and tag names hold 50, while ciphertext
+fields are unbounded text — set body-size limits at the reverse proxy.
 
 ### Cipher envelopes
 
@@ -92,7 +93,10 @@ The server treats these as opaque strings. It validates shape, never decrypts.
 
 ### Rate limits
 
-Sliding window, per client IP **and** path prefix (1-minute windows):
+Sliding window, keyed by client IP **and** full request path (1-minute
+windows). The limit is selected by the path prefixes below, but each distinct
+request path — including paths that differ only by a `{id}` segment — gets its
+own counter.
 
 | Prefix | Limit |
 | ------ | ----- |
@@ -124,7 +128,7 @@ headers; otherwise clients can spoof their IP and bypass rate limits.
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
-| GET | `/auth/oauth/providers` | public | List configured providers (`google`, `github`, `keycloak`) with authorization URLs. Keycloak is included only when its OIDC discovery succeeds |
+| GET | `/auth/oauth/providers` | public | List configured providers (`google`, `github`, `oidc`) with authorization URLs. `oidc` is included only when its OIDC discovery succeeds |
 | POST | `/auth/oauth/callback` | public | Exchange an OAuth code, upsert the user, set auth cookies, record a login |
 | POST | `/auth/refresh` | refresh cookie | Rotate the refresh token (old `jti` is revoked) and issue a new access token |
 | POST | `/auth/logout` | cookie | Revoke the refresh token and clear auth cookies |
@@ -186,21 +190,24 @@ active share.
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
-| POST | `/entries` | user | Create an entry (metadata + wrapped key + wrapped manifest + object ids) |
-| GET | `/entries` | user | List own entries; `from`, `to`, `starred`, `sort`, `limit`, `cursor` |
-| GET | `/entries/friends` | user | List friends-visible entries from friends |
+| POST | `/entries` | user | Create an entry (metadata + tags + wrapped key + wrapped manifest + object ids) |
+| GET | `/entries` | user | List own entries; `from`, `to`, `starred`, `tag`, `sort`, `limit`, `cursor` |
+| GET | `/entries/friends` | user | List friends-visible/public entries from friends created after the friendship started |
 | GET | `/entries/public` | public | List public entries |
 | GET | `/entries/dates` | user | Entry dates for calendar highlighting |
+| GET | `/entries/tags` | user | List the caller's tags with usage counts |
 | GET | `/entries/share-key/{entry_id}` | user | Return the entry key wrapped for the caller (share recipient) |
-| GET | `/entries/{entry_id}` | user | Entry detail (owner, metadata, wrapped key/manifest, object ids) |
-| PATCH | `/entries/{entry_id}` | user | Update metadata only (`title`, `starred`, `occurred_on`, `visibility`) |
+| GET | `/entries/{entry_id}` | user | Entry detail (owner, metadata, tags, wrapped key/manifest, object ids) |
+| PATCH | `/entries/{entry_id}` | user | Update metadata (`title`, `starred`, `occurred_on`, `visibility`, `tags`); switching to `public` clears the encrypted key/manifest fields |
 | PUT | `/entries/{entry_id}/payload` | user | Replace wrapped entry key + manifest + object ids |
 | DELETE | `/entries/{entry_id}` | user | Delete an entry |
 
 `visibility` is `private`, `friends`, or `public`. Public entries may omit the
-crypto fields; the server stores their payload as-is. For `friends` entries the
-owner must have created a `Share` record (wrapped entry key) for the recipient —
-the server cannot re-wrap a master-key-wrapped key.
+crypto fields; the server stores their payload as-is. Tags are user-scoped
+plaintext metadata; updating them bumps `updated_at` so clients can refresh
+their local search index. For `friends` entries the owner must have created a
+`Share` record (wrapped entry key) for the recipient — the server cannot
+re-wrap a master-key-wrapped key.
 
 ## Friends — `/friends`
 
