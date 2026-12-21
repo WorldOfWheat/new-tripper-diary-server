@@ -50,6 +50,7 @@ class FriendSecret(Base):
     ciphertext_b64: Mapped[str] = mapped_column(Text)
     alg: Mapped[str] = mapped_column(String(50))
     nonce_b64: Mapped[str] = mapped_column(String)
+    aad_b64: Mapped[str | None] = mapped_column(String, nullable=True)
     version: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

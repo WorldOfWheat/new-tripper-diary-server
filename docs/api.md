@@ -237,15 +237,15 @@ Handshake messages carry `type` (`handshake-v3`),
   `accept`/`reject` on a non-pending request also returns `409`.
 - `GET`/`POST` handshake-messages require the caller to be the sender or
   recipient; otherwise they return `404` to avoid leaking request existence.
-- The initiator may upload `wrapped_ephemeral_private_key` (a `CipherEnvelope`
-  wrapped with the Master Key) when creating a request. The server stores it in
-  `pending_handshake_keys` for 30 days so the initiator can complete the
-  handshake on another device. A client that started a request before this
-  feature existed can upload its wrapped key later with
-  `PUT /friends/requests/{id}/ephemeral-key`. It is deleted when the initiator
-  completes the handshake, when the recipient rejects the request, when the
-  friendship is removed, or when the TTL expires. Only the initiator can fetch
-  it.
+- Clients create the friend request first, wrap the initiator's ephemeral
+  private key with the Master Key using AAD bound to the request id and
+  recipient, and upload it with `PUT /friends/requests/{id}/ephemeral-key`.
+  `POST /friends/requests` still accepts an optional
+  `wrapped_ephemeral_private_key` for older clients. The server stores the
+  envelope in `pending_handshake_keys` for 30 days so the initiator can complete
+  the handshake on another device. It is deleted when the initiator completes
+  the handshake, when the recipient rejects the request, when the friendship is
+  removed, or when the TTL expires. Only the initiator can fetch it.
 
 ## Friend secrets — `/friend-secrets`
 
@@ -256,7 +256,9 @@ Handshake messages carry `type` (`handshake-v3`),
 | DELETE | `/friend-secrets/{friend_user_id}` | user | Delete a friend's wrapped secret (204) |
 
 These are the shared secrets wrapped by the owner's Master Key, so they survive
-IndexedDB clears and can be restored on a new device.
+IndexedDB clears and can be restored on a new device. Each wrapped envelope
+carries optional `aad_b64` and `version`; v2 envelopes bind the owner and friend
+user id through AAD, and the server stores `aad_b64` alongside the ciphertext.
 
 ## Shares — `/shares`
 

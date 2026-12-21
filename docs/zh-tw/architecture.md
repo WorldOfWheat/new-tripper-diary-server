@@ -9,8 +9,9 @@
 
 後端是無狀態的 FastAPI 應用程式，刻意設計成**看不見明文**：任何可能洩漏日記內容、
 身分私鑰、共享密鑰或日記金鑰的欄位，送到伺服器前都已被用戶端加密。伺服器
-只儲存信封（ciphertext + algorithm + nonce + 選用 AAD + version），從不持有 Master
-Key。
+只儲存信封（ciphertext + algorithm + nonce + AAD + version），從不持有 Master
+Key。新的用戶端信封為 `version: 2`，以 AAD 綁定上下文識別資料；伺服器只保存並
+轉送 `aad_b64` 而不解讀，舊的 `version: 1` 信封仍可讀取。
 
 伺服器**知道**的只有：帳號身分（OAuth subject、email、顯示名稱）、日記中介資料
 （標題、日期、可見性、字數、星號）、物件中介資料（大小、content type、checksum）、

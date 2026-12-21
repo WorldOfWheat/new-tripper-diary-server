@@ -25,6 +25,7 @@ class WrappedSecret(BaseModel):
     ciphertext_b64: str
     alg: str = Field(max_length=50)
     nonce_b64: str
+    aad_b64: str | None = None
     version: int = Field(ge=1)
 
 
@@ -62,6 +63,7 @@ async def list_friend_secrets(
                     ciphertext_b64=fs.ciphertext_b64,
                     alg=fs.alg,
                     nonce_b64=fs.nonce_b64,
+                    aad_b64=fs.aad_b64,
                     version=fs.version,
                 ),
                 created_at=fs.created_at.isoformat(),
@@ -90,6 +92,7 @@ async def upsert_friend_secret(
             ciphertext_b64=request.wrapped_secret.ciphertext_b64,
             alg=request.wrapped_secret.alg,
             nonce_b64=request.wrapped_secret.nonce_b64,
+            aad_b64=request.wrapped_secret.aad_b64,
             version=request.wrapped_secret.version,
         )
         .on_conflict_do_update(
@@ -98,6 +101,7 @@ async def upsert_friend_secret(
                 "ciphertext_b64": request.wrapped_secret.ciphertext_b64,
                 "alg": request.wrapped_secret.alg,
                 "nonce_b64": request.wrapped_secret.nonce_b64,
+                "aad_b64": request.wrapped_secret.aad_b64,
                 "version": request.wrapped_secret.version,
             },
         )

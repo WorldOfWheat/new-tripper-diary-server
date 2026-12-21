@@ -127,6 +127,7 @@ class FriendSecretReWrap(BaseModel):
     ciphertext_b64: str
     alg: str
     nonce_b64: str
+    aad_b64: str | None = None
     version: int
 
 

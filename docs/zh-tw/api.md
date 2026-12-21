@@ -225,11 +225,11 @@ Handshake 訊息包含 `type`（`handshake-v3`）、`sender_identity_version`、
   對非 pending 的邀請做 `accept`/`reject` 也會回 `409`。
 - `GET`/`POST` handshake-messages 要求呼叫者是發送者或收件者，否則回 `404`，
   避免洩漏邀請是否存在。
-- 發起方可在建立邀請時附上 `wrapped_ephemeral_private_key`（以 Master Key
-  包裝的 `CipherEnvelope`）。伺服器將其存進 `pending_handshake_keys`，保留
-  30 天，讓發起方能在其他裝置完成交握。若邀請是在此功能之前建立，用戶端可用
-  `PUT /friends/requests/{id}/ephemeral-key` 補上包裝金鑰。完成交握、對方拒絕、
-  移除朋友或 TTL 到期時會刪除；只有發起方能取得。
+- 用戶端會先建立好友邀請，再以 Master Key 包裝發起方的臨時私鑰（AAD 綁定 request
+  id 與收件者），並透過 `PUT /friends/requests/{id}/ephemeral-key` 上傳。`POST
+  /friends/requests` 仍接受選用的 `wrapped_ephemeral_private_key` 以相容舊用戶端。
+  伺服器將信封存進 `pending_handshake_keys`，保留 30 天，讓發起方能在其他裝置完成
+  交握。完成交握、對方拒絕、移除朋友或 TTL 到期時會刪除；只有發起方能取得。
 
 ## 朋友共享密鑰 — `/friend-secrets`
 
@@ -240,7 +240,8 @@ Handshake 訊息包含 `type`（`handshake-v3`）、`sender_identity_version`、
 | DELETE | `/friend-secrets/{friend_user_id}` | 使用者 | 刪除某位朋友的包裝密鑰（204） |
 
 這些是由擁有者 Master Key 包裝的共享密鑰，因此可在 IndexedDB 被清除或換裝置後
-復原。
+復原。每個包裝信封帶有選用的 `aad_b64` 與 `version`；v2 信封以 AAD 綁定擁有者與
+好友 user id，伺服器會把 `aad_b64` 與密文一併儲存。
 
 ## 分享 — `/shares`
 

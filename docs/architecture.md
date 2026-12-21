@@ -10,8 +10,10 @@
 The backend is a stateless FastAPI application. It is intentionally **crypto-blind**:
 every field that could reveal diary content, identity private keys, shared
 secrets, or entry keys reaches the server already encrypted by the client.
-The server stores envelopes (ciphertext + algorithm + nonce + optional AAD +
-version) and never holds the Master Key.
+The server stores envelopes (ciphertext + algorithm + nonce + AAD + version) and
+never holds the Master Key. New client envelopes are `version: 2` and bind
+contextual identifiers through AAD; the server persists and relays `aad_b64`
+without interpreting it, while legacy `version: 1` envelopes remain readable.
 
 What the server *does* know: account identity (OAuth subject, email, display
 name), entry metadata (title, date, visibility, word count, starred flag),

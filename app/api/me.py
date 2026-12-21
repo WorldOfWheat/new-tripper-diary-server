@@ -226,6 +226,7 @@ async def re_key(
                 fs.ciphertext_b64 = rewrapped.ciphertext_b64
                 fs.alg = rewrapped.alg
                 fs.nonce_b64 = rewrapped.nonce_b64
+                fs.aad_b64 = rewrapped.aad_b64
                 fs.version = rewrapped.version
 
     # 6. Batch update wrapped pending-handshake ephemeral keys
@@ -418,7 +419,7 @@ async def get_crypto_identity(
             ciphertext_b64=identity.pk_ciphertext,
             alg=identity.pk_alg,
             nonce_b64=identity.pk_nonce,
-            aad_b64=identity.pk_aad or "",
+            aad_b64=identity.pk_aad,
             version=identity.pk_version,
         ),
         device_label=identity.device_label,

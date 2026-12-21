@@ -54,7 +54,8 @@ async def test_friend_secrets_crud(client: AsyncClient, auth_cookies: dict[str, 
                 "ciphertext_b64": "dGVzdC1zZWNyZXQ=",
                 "alg": "XChaCha20-Poly1305",
                 "nonce_b64": "bm9uY2U=",
-                "version": 1,
+                "aad_b64": "YWFk",
+                "version": 2,
             },
         },
         cookies=auth_cookies,
@@ -67,6 +68,8 @@ async def test_friend_secrets_crud(client: AsyncClient, auth_cookies: dict[str, 
     data = res.json()
     assert len(data["secrets"]) == 1
     assert data["secrets"][0]["friend_user_id"] == friend_id
+    assert data["secrets"][0]["wrapped_secret"]["aad_b64"] == "YWFk"
+    assert data["secrets"][0]["wrapped_secret"]["version"] == 2
 
     # Delete non-existent returns 404
     res = await client.delete(
