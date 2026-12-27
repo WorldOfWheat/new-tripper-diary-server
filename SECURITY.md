@@ -68,6 +68,13 @@ handshake.
   past and future shares with that friend.
 - Identity substitution by a malicious server is only detectable through
   out-of-band safety-code comparison; there is no key transparency log yet.
+- **Passkey PRF unlock envelopes are client-verified.** The server stores only
+  AEAD ciphertext wrapped by a KEK derived from WebAuthn PRF output. It cannot
+  compute the KEK or verify PRF output truthfulness; AAD binds each envelope to
+  the user id and credential id. Losing all passkeys and forgetting the Master
+  Password still loses access, and re-keying clears all passkey envelopes.
+  Passkeys without PRF support can still log in but fall back to the master
+  password.
 
 ## Operator responsibilities
 

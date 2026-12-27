@@ -9,8 +9,9 @@
 
 後端是無狀態的 FastAPI 應用程式，刻意設計成**看不見明文**：任何可能洩漏日記內容、
 身分私鑰、共享密鑰或日記金鑰的欄位，送到伺服器前都已被用戶端加密。伺服器
-只儲存信封（ciphertext + algorithm + nonce + 選用 AAD + version），從不持有 Master
-Key。
+只儲存信封（ciphertext + algorithm + nonce + AAD + version），從不持有 Master
+Key。新的用戶端信封為 `version: 2`，以 AAD 綁定上下文識別資料；伺服器只保存並
+轉送 `aad_b64` 而不解讀，舊的 `version: 1` 信封仍可讀取。
 
 伺服器**知道**的只有：帳號身分（OAuth subject、email、顯示名稱）、日記中介資料
 （標題、日期、可見性、字數、星號）、物件中介資料（大小、content type、checksum）、
@@ -36,7 +37,7 @@ client ─▶ CORS ─▶ SecurityHeaders ─▶ RateLimit ─▶ RequestLog ─
 | ---- | ------ | ---- |
 | 1 | `CORSMiddleware` | 依 `CORS_ORIGINS` 處理帶憑證的 CORS，回應 preflight |
 | 2 | `SecurityHeadersMiddleware` | HSTS、CSP、`X-Frame-Options`、`nosniff`、`Cache-Control: no-store` 等 |
-| 3 | `RateLimitMiddleware` | 以 client IP + 路徑前綴為單位的記憶體滑動視窗限流 |
+| 3 | `RateLimitMiddleware` | 以 client IP + 完整請求路徑為 key 的記憶體滑動視窗限流（限制值依路徑前綴選擇） |
 | 4 | `RequestLogMiddleware` | 結構化請求/回應日誌 |
 | — | Router / handlers | 認證、商業邏輯、DB、presigning |
 
@@ -54,8 +55,8 @@ Pydantic 的 `"Value error, "` 前綴。只帶字串的 `HTTPException` detail �
 
 `app/main.py` 定義了 `asynccontextmanager` 形式的 lifespan：
 
-1. `perform_startup_checks()` — 記錄 commit hash，以及哪些整合（OAuth provider、
-   S3、SMTP、Telegram、Keycloak）已設定。
+1. `perform_startup_checks()` — 記錄 commit hash，以及哪些整合（OAuth provider
+   含 OIDC、S3、SMTP、Telegram）已設定。
 2. `Base.metadata.create_all` — 僅供開發使用；`ENV=production` 時會跳過。
    **正式環境使用 Alembic**，Docker 指令會在 uvicorn 前先執行
    `alembic upgrade head`。
@@ -63,8 +64,8 @@ Pydantic 的 `"Value error, "` 前綴。只帶字串的 `HTTPException` detail �
 4. 關閉時取消 cleanup task。
 
 Cleanup task 會刪除過期的 `master_key_challenges`、過期/已撤銷的
-`refresh_tokens`、過期的 `telegram_link_codes`，並把 `login_records` 每人精簡到最近
-200 筆。
+`refresh_tokens`、過期的 `telegram_link_codes`、過期的 `pending_handshake_keys`
+（TTL），並把 `login_records` 每人精簡到最近 200 筆。
 
 ## 分層
 
@@ -88,6 +89,7 @@ Cleanup task 會刪除過期的 `master_key_challenges`、過期/已撤銷的
 erDiagram
     users ||--o{ oauth_accounts : "連結"
     users ||--o{ passkey_credentials : "擁有"
+    passkey_credentials ||--o| passkey_key_envelopes : "包裝 Master Key"
     users ||--o{ refresh_tokens : "簽發"
     users ||--o{ login_records : "產生"
     users ||--o{ crypto_identities : "發布"
@@ -96,6 +98,8 @@ erDiagram
     users ||--o{ friend_requests : "收送"
     users ||--o{ friendships : "參與"
     entries ||--o{ shares : "分享為"
+    users ||--o{ tags : "擁有"
+    entries }o--o{ tags : "entry_tags"
     friend_requests ||--o{ handshake_messages : "轉送"
     friend_requests ||--o| pending_handshake_keys : "包裝臨時私鑰"
 ```
@@ -105,8 +109,10 @@ erDiagram
 | 資料表 | 用途 |
 | ------ | ---- |
 | `users` | 帳號、顯示名稱、頭像、`token_version`、`telegram_chat_id`、`locale`（`en` / `zh-TW`） |
-| `oauth_accounts` | `(provider, sub) → user` 對應（Google / GitHub / Keycloak） |
+| `oauth_accounts` | `(provider, sub) → user` 對應（Google / GitHub / OIDC，例如 Keycloak） |
 | `passkey_credentials` | WebAuthn credential id、公鑰、sign counter、顯示名稱 |
+| `passkey_key_envelopes` | 以 WebAuthn PRF 推導 KEK 包裝 Master Key 的每 credential XChaCha20-Poly1305 envelope（AAD 綁定 user + credential；僅密文） |
+| `recovery_key_envelopes` | 每位使用者一份，以 Argon2id 復原通行碼推導 KEK 包裝 Master Key 的 XChaCha20-Poly1305 envelope（AAD 綁定 user + version；僅密文與 KDF 參數） |
 | `refresh_tokens` | Refresh JWT 的 `jti`、到期時間、撤銷時間 |
 | `login_records` | IP + 認證方式 + 成功旗標（登入紀錄與通知用） |
 | `master_key_verifiers` | Argon2id KDF 參數、salt、verifier（絕不存 Master Key） |
@@ -125,6 +131,7 @@ erDiagram
 | 資料表 | 用途 |
 | ------ | ---- |
 | `entries` | 中介資料 + 包裝後的 entry key + 包裝後的 payload manifest。密碼欄位可為 NULL，讓公開日記能以明文存在 |
+| `tags` / `entry_tags` | 以使用者為範圍的明文標籤名稱（正規化/casefold）與其日記關聯 |
 | `object_meta` | S3 物件中介資料：kind、content type、大小、SHA-256、`presigned`/`committed` |
 | `shares` | 為收件者包裝的 entry key、選用包裝註記、撤銷時間 |
 

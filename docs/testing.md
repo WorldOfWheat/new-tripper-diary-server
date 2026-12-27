@@ -46,14 +46,16 @@ always wins.
 | File | Covers |
 | ---- | ------ |
 | `tests/conftest.py` | Engine/session fixtures, in-process client, users, auth cookies, OAuth mocks |
-| `tests/test_auth*.py` | OAuth providers/callbacks (Google, GitHub, Keycloak), refresh rotation, logout |
-| `tests/test_passkey.py` | WebAuthn registration/login, credential list/rename/delete |
+| `tests/test_auth*.py` | OAuth providers/callbacks (Google, GitHub, OIDC), refresh rotation, logout |
+| `tests/test_passkey.py` | WebAuthn registration/login, one-time registration challenge (`challenge_id`, stale cleanup, legacy clientDataJSON matching), credential list/rename/delete, PRF envelope CRUD/ownership/validation, login `key_envelope`, re-key cleanup |
 | `tests/test_me*.py` | Profile, master-key verify/verifier/change, re-key, login history, Telegram link |
 | `tests/test_deps.py` | Token parsing, IP resolution, auth dependency edge cases |
 | `tests/test_friends_and_shares.py` | Identity lookup, `handshake-v3` relay, friend accept, entry sharing |
 | `tests/test_entries*.py` | CRUD, cursor pagination, filters, dates, public/friends listings, share keys |
 | `tests/test_objects*.py` | Presign upload/commit/download, authorization matrix |
-| `tests/test_friends*.py`, `test_friend_key_api.py` | Search, requests, handshake, safety codes, signatures |
+| `tests/test_friends*.py` | Search, requests, handshake, safety codes, signatures |
+| `tests/test_entry_tags.py` | Tag normalization/dedupe, per-user tag listing, tag filtering, orphan-tag cleanup |
+| `tests/test_database.py` | `get_db` async session dependency |
 | `tests/test_friend_secrets.py` | Wrapped shared-secret CRUD |
 | `tests/test_pending_handshake_keys.py` | Wrapped `EK_A` upload, outgoing list, completion/reject/expiry deletion, re-key |
 | `tests/test_shares.py` | Share creation and incoming listing |

@@ -6,6 +6,32 @@ versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Passkey PRF Master Key envelope support.** `passkey_credentials` can now be
+  paired with a `passkey_key_envelopes` row (Alembic revision `b4c5d6e7f8a9`)
+  storing the Master Key wrapped by the credential's PRF-derived KEK. New
+  endpoints: `GET|PUT /auth/passkey/credentials/{credential_id}/envelope`.
+- `POST /auth/passkey/register/begin` advertises `extensions.prf`;
+  `POST /auth/passkey/login/complete` returns `key_envelope` for the credential;
+  credential list/rename report `has_key_envelope`; deleting a passkey removes
+  its envelope.
+- `POST /me/re-key` deletes passkey key envelopes because they wrap the old
+  Master Key.
+- Passkey tests for envelope validation, ownership, listing, login response,
+  cascade delete, and re-key cleanup.
+
+### Fixed
+
+- **Passkey registration stale-challenge bug.** `/auth/passkey/register/begin`
+  now purges older pending registrations for the user and returns a
+  `challenge_id`; `/auth/passkey/register/complete` accepts that id (legacy
+  clients are matched by the challenge in `clientDataJSON`), and consumes the
+  pending state on both success and failure. Previously failed/abandoned
+  attempts left stale challenges that caused
+  `Client data challenge was not expected challenge`, leaving orphan passkeys
+  in authenticators and `Passkey not found` on login.
+
 ### Changed
 
 - **Removed the prekey system.** The `prekeys` and `prekey_private_keys` tables

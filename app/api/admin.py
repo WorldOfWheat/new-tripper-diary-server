@@ -343,9 +343,27 @@ async def delete_user(
     for item in result.scalars().all():
         await db.delete(item)
 
-    # Passkey credentials
-    from app.models.user import PasskeyCredential
+    # Passkey key envelopes (must go before credentials/users)
+    from app.models.user import (
+        PasskeyCredential,
+        PasskeyKeyEnvelope,
+        RecoveryKeyEnvelope,
+    )
 
+    result = await db.execute(
+        select(PasskeyKeyEnvelope).where(PasskeyKeyEnvelope.user_id == user_id)
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Recovery passphrase envelope
+    result = await db.execute(
+        select(RecoveryKeyEnvelope).where(RecoveryKeyEnvelope.user_id == user_id)
+    )
+    for item in result.scalars().all():
+        await db.delete(item)
+
+    # Passkey credentials
     result = await db.execute(
         select(PasskeyCredential).where(PasskeyCredential.user_id == user_id)
     )

@@ -1,7 +1,7 @@
 from datetime import datetime
 from pydantic import BaseModel
 from typing import Literal
-from .core import UserSummary
+from .core import CipherEnvelope, UserSummary
 
 
 class OAuthProvider(BaseModel):
@@ -51,11 +51,16 @@ class PasskeyRegisterBeginRequest(BaseModel):
 
 
 class PasskeyRegisterBeginResponse(BaseModel):
+    challenge_id: str
     creation_options: dict  # PublicKeyCredentialCreationOptions serialized
 
 
 class PasskeyRegisterCompleteRequest(BaseModel):
     credential: dict  # The browser's credential response
+    # Identifies the pending registration state created by /register/begin.
+    # Optional for backwards compatibility; when omitted the server matches the
+    # challenge embedded in clientDataJSON.
+    challenge_id: str | None = None
 
 
 class PasskeyRegisterCompleteResponse(BaseModel):
@@ -77,12 +82,23 @@ class PasskeyLoginCompleteResponse(BaseModel):
     expires_in: int
     user: UserSummary
     onboarding_required: bool
+    # Master Key envelope wrapped by this credential's PRF-derived KEK, if set up.
+    key_envelope: CipherEnvelope | None = None
+
+
+class PasskeyKeyEnvelopeUpsertRequest(BaseModel):
+    ciphertext_b64: str
+    alg: str = "XChaCha20-Poly1305"
+    nonce_b64: str
+    aad_b64: str | None = None
+    version: int = 2
 
 
 class PasskeyCredentialItem(BaseModel):
     credential_id: str
     display_name: str
     created_at: datetime
+    has_key_envelope: bool = False
 
 
 class PasskeyCredentialListResponse(BaseModel):

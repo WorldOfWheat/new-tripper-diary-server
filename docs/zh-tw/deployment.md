@@ -17,6 +17,7 @@
 | `DATABASE_URL` | `sqlite+aiosqlite:///./test.db` | 正式環境請用 `postgresql+asyncpg://user:pass@host:5432/db` |
 | `CORS_ORIGINS` | `http://localhost:3000` | 逗號分隔的允許來源 |
 | `REGISTRATION_ENABLED` | `true` | 設為 `false` 時只有既有使用者能登入 |
+| `TRUST_PROXY_HEADERS` | `false` | 信任 `X-Forwarded-For` / `X-Real-IP`；只在會覆寫這些標頭的代理後方啟用 |
 
 ### JWT / session
 
@@ -45,11 +46,11 @@ Presigned URL 在本機產生，簽章不需要網路請求。
 | -------- | ---- |
 | Google | `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`GOOGLE_REDIRECT_URI` |
 | GitHub | `GITHUB_CLIENT_ID`、`GITHUB_CLIENT_SECRET`、`GITHUB_REDIRECT_URI` |
-| Keycloak | `KEYCLOAK_CLIENT_ID`、`KEYCLOAK_CLIENT_SECRET`、`KEYCLOAK_ISSUER_URL`、`KEYCLOAK_REDIRECT_URI` |
+| OIDC（例如 Keycloak） | `OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_ISSUER_URL`、`OIDC_REDIRECT_URI` |
 
-Keycloak 使用 OpenID Connect discovery：
-`{KEYCLOAK_ISSUER_URL}/.well-known/openid-configuration`；只有 discovery 成功時
-才會提供該 provider。
+OIDC provider 以 `oidc` 名稱提供，使用 OpenID Connect discovery：
+`{OIDC_ISSUER_URL}/.well-known/openid-configuration`；只有 discovery 成功時才會
+提供該 provider。舊的 `KEYCLOAK_*` 環境變數名稱可作為 `OIDC_*` 的別名。
 
 ### Passkey / WebAuthn
 
@@ -57,6 +58,9 @@ Keycloak 使用 OpenID Connect discovery：
 | ---- | ---- | ---- |
 | `PASSKEY_RP_ID` | `localhost` | Relying Party ID（正式環境為可註冊網域） |
 | `PASSKEY_RP_ORIGIN` | `http://localhost:3000` | 必須與瀏覽器 origin 完全一致 |
+
+Passkey 也會被要求提供 WebAuthn PRF extension 以選用 Master Key 解鎖；伺服器端
+不需要額外設定，不支援 PRF 的認證器仍可登入並退回主密碼流程。
 
 ### 通知
 
@@ -111,7 +115,7 @@ redirect URI：
 | -------- | ------------ | ---- |
 | Google | `https://diary.example.com/auth/login` | Web application client |
 | GitHub | `https://diary.example.com/auth/login` | OAuth App callback |
-| Keycloak | `https://diary.example.com/auth/login` | OIDC client；issuer 需提供 `/.well-known/openid-configuration` |
+| OIDC（例如 Keycloak） | `https://diary.example.com/auth/login` | OIDC client；issuer 需提供 `/.well-known/openid-configuration`。設定 `OIDC_*`（舊 `KEYCLOAK_*` 仍相容） |
 
 設定對應的 `*_CLIENT_ID`、`*_CLIENT_SECRET`、`*_REDIRECT_URI`。只有完整設定的
 provider 會出現在 provider 列表端點。
@@ -135,8 +139,8 @@ provider 會出現在 provider 列表端點。
 - [ ] `CORS_ORIGINS` 只列出真實前端來源（HTTPS）。
 - [ ] TLS 在反向代理（nginx/Caddy）終結，並送出 `Strict-Transport-Security`。
 - [ ] `PASSKEY_RP_ID` / `PASSKEY_RP_ORIGIN` 與公開網域、scheme 相符。
-- [ ] S3 bucket 除 presigned URL 外不公開；`minio-init` 的
-      `mc anonymous set public` 僅供本機開發。
+- [ ] S3 bucket 除 presigned URL 外不公開；`minio-init` 會將 bucket 設為
+      private（`mc anonymous set private`）。
 - [ ] S3 bucket **CORS** 允許前端來源的 `PUT`/`GET`（瀏覽器 presigned 上傳/下載必需）。
 - [ ] 部署時執行 `alembic upgrade head`（compose 指令已包含）。
 - [ ] 若為邀請制，設 `REGISTRATION_ENABLED=false`。
@@ -145,7 +149,8 @@ provider 會出現在 provider 列表端點。
 - [ ] `ADMIN_EMAILS` 設為真實管理者帳號。
 - [ ] `AUDIT_LOG_PATH` 指向持久儲存，或將 stderr 送到日誌收集器；設定穩定的
       `AUDIT_HMAC_KEY`。
-- [ ] 反向代理轉送 `X-Forwarded-For`（限流與登入紀錄用）並設定合理 body 大小上限。
+- [ ] 反向代理覆寫 `X-Forwarded-For` / `X-Real-IP`；僅在確實覆寫時設定
+      `TRUST_PROXY_HEADERS=true`，並設定合理 body 大小上限。
 - [ ] 一併備份 Postgres 與 S3 bucket。
 - [ ] 部署前閱讀 0.1.0 → 1.0.0 升級指南。
 
@@ -153,14 +158,16 @@ provider 會出現在 provider 列表端點。
 
 ### 限流
 
-限流器是**行程內記憶體**且**每程序獨立**。跑多個 uvicorn worker 或多個 replica 會
-放大有效上限；若需要全域限制，請在前端（edge/proxy）加共享限流器。
+限流器是**行程內記憶體**且**每程序獨立**，以 client IP + 完整請求路徑為 key
+（限制值依路徑前綴選擇）。跑多個 uvicorn worker 或多個 replica 會放大有效上限；
+若需要全域限制，請在前端（edge/proxy）加共享限流器。只在會覆寫轉送標頭的代理後方
+設定 `TRUST_PROXY_HEADERS=true`。
 
 ### 背景清理
 
 每小時的 task 會刪除過期 challenge、過期/撤銷的 refresh token、過期 Telegram
-連結碼，並把登入紀錄每人精簡到 200 筆。它跑在應用程式行程內——多個 replica 時各自
-執行（語句本身是冪等的）。
+連結碼、過期的 pending-handshake 金鑰（TTL），並把登入紀錄每人精簡到 200 筆。
+它跑在應用程式行程內——多個 replica 時各自執行（語句本身是冪等的）。
 
 ### 健康檢查
 

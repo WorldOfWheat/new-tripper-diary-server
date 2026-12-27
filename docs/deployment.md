@@ -17,6 +17,7 @@ Values below are the defaults unless stated otherwise.
 | `DATABASE_URL` | `sqlite+aiosqlite:///./test.db` | Use `postgresql+asyncpg://user:pass@host:5432/db` in production |
 | `CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins |
 | `REGISTRATION_ENABLED` | `true` | When `false`, only existing users can log in |
+| `TRUST_PROXY_HEADERS` | `false` | Trust `X-Forwarded-For` / `X-Real-IP`; enable only behind a proxy that overwrites them |
 
 ### JWT / sessions
 
@@ -45,11 +46,12 @@ Presigned URLs are generated locally, so no network call is needed to sign.
 | -------- | --------- |
 | Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` |
 | GitHub | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI` |
-| Keycloak | `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET`, `KEYCLOAK_ISSUER_URL`, `KEYCLOAK_REDIRECT_URI` |
+| OIDC (e.g. Keycloak) | `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_ISSUER_URL`, `OIDC_REDIRECT_URI` |
 
-Keycloak uses OpenID Connect discovery at
-`{KEYCLOAK_ISSUER_URL}/.well-known/openid-configuration`; the provider is only
-offered when discovery succeeds.
+The OIDC provider is exposed as `oidc` and uses OpenID Connect discovery at
+`{OIDC_ISSUER_URL}/.well-known/openid-configuration`; it is only offered when
+discovery succeeds. The legacy `KEYCLOAK_*` environment names are accepted as
+aliases for the `OIDC_*` variables.
 
 ### Passkey / WebAuthn
 
@@ -57,6 +59,10 @@ offered when discovery succeeds.
 | -------- | ------- | ----- |
 | `PASSKEY_RP_ID` | `localhost` | Relying Party ID (registrable domain in production) |
 | `PASSKEY_RP_ORIGIN` | `http://localhost:3000` | Must match the browser origin exactly |
+
+Passkeys are also offered the WebAuthn PRF extension for optional Master Key
+unlock; no server configuration is needed and authenticators without PRF still
+work for login with the master-password fallback.
 
 ### Notifications
 
@@ -114,7 +120,7 @@ Create an OAuth application in each provider's console and use the web app's
 | -------- | ------------ | ----- |
 | Google | `https://diary.example.com/auth/login` | Web application client |
 | GitHub | `https://diary.example.com/auth/login` | OAuth App callback |
-| Keycloak | `https://diary.example.com/auth/login` | OIDC client; issuer must expose `/.well-known/openid-configuration` |
+| OIDC (e.g. Keycloak) | `https://diary.example.com/auth/login` | OIDC client; issuer must expose `/.well-known/openid-configuration`. Set `OIDC_*` (legacy `KEYCLOAK_*` also accepted) |
 
 Set the matching `*_CLIENT_ID`, `*_CLIENT_SECRET`, and `*_REDIRECT_URI` values.
 The provider list endpoint only offers providers that are fully configured.
@@ -138,8 +144,8 @@ The provider list endpoint only offers providers that are fully configured.
 - [ ] `CORS_ORIGINS` lists only your real frontend origins (HTTPS).
 - [ ] TLS terminates at a reverse proxy (nginx/Caddy) and `Strict-Transport-Security` is served.
 - [ ] `PASSKEY_RP_ID` / `PASSKEY_RP_ORIGIN` match the public domain and scheme.
-- [ ] S3 bucket access is private except for presigned URLs; `minio-init`'s
-      `mc anonymous set public` is for local dev only.
+- [ ] S3 bucket access is private except for presigned URLs; `minio-init` sets
+      the bucket to private (`mc anonymous set private`).
 - [ ] S3 bucket **CORS** allows `PUT`/`GET` from the web origin (required for
       browser presigned uploads/downloads). See [operations.md](operations.md#s3-bucket-cors).
 - [ ] Run `alembic upgrade head` as part of deploy (the compose command does).
@@ -150,8 +156,9 @@ The provider list endpoint only offers providers that are fully configured.
 - [ ] `ADMIN_EMAILS` set to real admin accounts.
 - [ ] `AUDIT_LOG_PATH` points at persistent storage, or ship stderr to your log
       collector. Set a stable `AUDIT_HMAC_KEY`.
-- [ ] Reverse proxy forwards `X-Forwarded-For` (used for rate limiting and login
-      records) and sets sane body-size limits.
+- [ ] Reverse proxy overwrites `X-Forwarded-For` / `X-Real-IP`; set
+      `TRUST_PROXY_HEADERS=true` only if it does, and configure sane body-size
+      limits.
 - [ ] Back up Postgres and the S3 bucket together. See the
       [backup and restore runbook](operations.md#backup-and-restore).
 - [ ] Read the [0.1.0 → 1.0.0 upgrade guide](upgrading.md) before deploying.
@@ -160,16 +167,19 @@ The provider list endpoint only offers providers that are fully configured.
 
 ### Rate limiting
 
-The limiter is **in-memory and per-process**. Running multiple uvicorn workers
-or replicas multiplies the effective limit; put a shared limiter (edge/proxy)
-in front if you need global enforcement.
+The limiter is **in-memory and per-process**, keyed by client IP + full request
+path (the limit value is chosen by path prefix). Running multiple uvicorn
+workers or replicas multiplies the effective limit; put a shared limiter
+(edge/proxy) in front if you need global enforcement. Set
+`TRUST_PROXY_HEADERS=true` only behind a proxy that overwrites forwarding
+headers.
 
 ### Background cleanup
 
 An hourly task deletes expired challenges, expired/revoked refresh tokens,
-expired Telegram link codes, and trims login history to 200 rows per user. It
-runs inside the app process — with multiple replicas each runs its own (the
-statements are idempotent).
+expired Telegram link codes, expired pending-handshake keys (TTL), and trims
+login history to 200 rows per user. It runs inside the app process — with
+multiple replicas each runs its own (the statements are idempotent).
 
 ### Health check
 

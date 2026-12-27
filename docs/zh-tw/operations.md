@@ -71,7 +71,9 @@ pg_restore --clean --if-exists --no-owner \
 | `TELEGRAM_WEBHOOK_SECRET` | 沒有新 token 的請求會被 403 | 更新環境後呼叫 `POST /admin/telegram/set-webhook` |
 
 Master Key 在使用者端，營運者無法輪替。使用者變更 master password 時由用戶端
-重新包裝，server 只原子性地替換 wrapped blobs。
+重新包裝，server 只原子性地替換 wrapped blobs。選用的 passkey 解鎖 envelope
+（`passkey_key_envelopes`）同樣只是密文：營運者無法解密、會隨資料庫備份保存，
+並在 re-key 或刪除對應 passkey credential 時刪除。
 
 ## 監控與告警
 
@@ -90,9 +92,11 @@ Master Key 在使用者端，營運者無法輪替。使用者變更 master pass
 
 ## 反向代理與限流
 
-限流器是行程內記憶體、以 client IP 為 key。請確認反向代理會設定
-`X-Forwarded-For` 且代理本身可信任，否則 client 可偽造。多個 worker/replica 時，
-請在 edge（nginx `limit_req`、Cloudflare、API gateway）做全域限流。
+限流器是行程內記憶體，以 client IP + 完整請求路徑為 key（限制值依路徑前綴選擇）。
+轉送標頭只在 `TRUST_PROXY_HEADERS=true` 時被信任；請只在會覆寫
+`X-Forwarded-For` / `X-Real-IP` 的代理後方啟用，否則 client 可偽造。多個
+worker/replica 時，請在 edge（nginx `limit_req`、Cloudflare、API gateway）做
+全域限流。
 
 ## 資料生命週期與刪除
 

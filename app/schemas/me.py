@@ -50,6 +50,36 @@ class MasterKeyVerifyResponse(BaseModel):
     valid: bool
 
 
+# ─── Recovery passphrase ───────────────────────────────────────────────
+
+
+class RecoveryKeyData(BaseModel):
+    """Master Key envelope wrapped by an Argon2id recovery-passphrase KEK."""
+
+    kdf_params: KDFParamsIn
+    salt_b64: str
+    envelope: CipherEnvelope
+
+
+class RecoveryKeyUpsertRequest(RecoveryKeyData):
+    challenge_id: str
+    proof_b64: str
+
+
+class RecoveryKeyDeleteRequest(BaseModel):
+    challenge_id: str
+    proof_b64: str
+
+
+class RecoveryKeyResponse(BaseModel):
+    configured: bool
+    kdf_params: KDFParamsIn | None = None
+    salt_b64: str | None = None
+    envelope: CipherEnvelope | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class CryptoIdentityUpsertRequest(BaseModel):
     identity_version: int
     signing_public_key_b64: str
@@ -127,6 +157,7 @@ class FriendSecretReWrap(BaseModel):
     ciphertext_b64: str
     alg: str
     nonce_b64: str
+    aad_b64: str | None = None
     version: int
 
 
@@ -162,3 +193,6 @@ class ReKeyRequest(BaseModel):
     entries: list[EntryKeyReWrap] = []
     friend_secrets: list[FriendSecretReWrap] = []
     pending_handshake_keys: list[PendingHandshakeKeyReWrap] = []
+    # Optional replacement recovery envelope wrapping the NEW Master Key.
+    # When omitted, any existing recovery envelope is deleted by the re-key.
+    new_recovery_key: RecoveryKeyData | None = None

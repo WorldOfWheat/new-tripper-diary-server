@@ -35,9 +35,9 @@ stripped).
 | ------ | -------------- | ------- |
 | `validation_error` | 422 | Request body/query failed validation |
 | `bad_request` | 400 | Invalid cursor or otherwise malformed request |
-| `unauthorized` | 401 | Missing or invalid access token |
-| `invalid_token` | 401 | Token cannot be decoded or user no longer exists |
-| `token_expired` | 401 | Access token expired; refresh or sign in again |
+| `unauthorized` | 401 | Missing, invalid, or expired access token |
+| `invalid_token` | 401 | Refresh token is malformed, wrong type, or its user no longer exists |
+| `token_expired` | 401 | Access token is stale because `token_version` changed (session invalidated) |
 | `token_revoked` | 401 | Refresh token was revoked (logout/rotation) |
 | `forbidden` | 403 | Authenticated but not allowed (admin or ownership check) |
 | `not_found` | 404 | Resource does not exist or is not visible to the caller |
@@ -68,11 +68,12 @@ does not provide stable pagination.
 | `GET /friends/requests/incoming` | 20 | 200 |
 | `GET /friends/requests/{id}/handshake-messages` | 50 | 200 |
 
-`GET /entries` also accepts `from`, `to`, `starred`, and `sort`
-(`occurred_on_desc` by default). `occurred_on` is a date without a time or
-timezone; `created_at`/`updated_at` are UTC ISO-8601 timestamps. The API does
-not impose explicit maximum lengths on titles or ciphertext fields — set
-body-size limits at the reverse proxy.
+`GET /entries` also accepts `from`, `to`, `starred`, `tag`, and `sort`
+(`occurred_on_desc` by default, or `occurred_on_asc`). `occurred_on` is a date
+without a time or timezone; `created_at`/`updated_at` are UTC ISO-8601
+timestamps. The API schema does not enforce explicit maximum lengths: the
+`title` column holds 1024 characters and tag names hold 50, while ciphertext
+fields are unbounded text — set body-size limits at the reverse proxy.
 
 ### Cipher envelopes
 
@@ -92,7 +93,10 @@ The server treats these as opaque strings. It validates shape, never decrypts.
 
 ### Rate limits
 
-Sliding window, per client IP **and** path prefix (1-minute windows):
+Sliding window, keyed by client IP **and** full request path (1-minute
+windows). The limit is selected by the path prefixes below, but each distinct
+request path — including paths that differ only by a `{id}` segment — gets its
+own counter.
 
 | Prefix | Limit |
 | ------ | ----- |
@@ -124,7 +128,7 @@ headers; otherwise clients can spoof their IP and bypass rate limits.
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
-| GET | `/auth/oauth/providers` | public | List configured providers (`google`, `github`, `keycloak`) with authorization URLs. Keycloak is included only when its OIDC discovery succeeds |
+| GET | `/auth/oauth/providers` | public | List configured providers (`google`, `github`, `oidc`) with authorization URLs. `oidc` is included only when its OIDC discovery succeeds |
 | POST | `/auth/oauth/callback` | public | Exchange an OAuth code, upsert the user, set auth cookies, record a login |
 | POST | `/auth/refresh` | refresh cookie | Rotate the refresh token (old `jti` is revoked) and issue a new access token |
 | POST | `/auth/logout` | cookie | Revoke the refresh token and clear auth cookies |
@@ -137,13 +141,20 @@ login paths, rendered in the user's stored `locale`.
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
 | GET | `/auth/passkey/status` | public | `{ "passkey_enabled": bool }` |
-| POST | `/auth/passkey/register/begin` | user | Return `PublicKeyCredentialCreationOptions` |
-| POST | `/auth/passkey/register/complete` | user | Verify attestation, store credential |
+| POST | `/auth/passkey/register/begin` | user | Return `challenge_id` + `PublicKeyCredentialCreationOptions` (including `extensions.prf`); replaces older pending registrations for the user |
+| POST | `/auth/passkey/register/complete` | user | Accept `{credential, challenge_id?}`; the one-time challenge is consumed on success or failure (legacy clients matched by `clientDataJSON` challenge), verify attestation, store credential |
 | POST | `/auth/passkey/login/begin` | public | Return `PublicKeyCredentialRequestOptions` + `challenge_id` |
-| POST | `/auth/passkey/login/complete` | public | Verify assertion, set cookies, update sign count |
-| GET | `/auth/passkey/credentials` | user | List the caller's passkeys |
+| POST | `/auth/passkey/login/complete` | public | Verify assertion, set cookies, update sign count; includes `key_envelope` for the credential if present |
+| GET | `/auth/passkey/credentials` | user | List the caller's passkeys (each with `has_key_envelope`) |
 | PATCH | `/auth/passkey/credentials/{credential_id}` | user | Rename a passkey |
-| DELETE | `/auth/passkey/credentials/{credential_id}` | user | Delete a passkey |
+| DELETE | `/auth/passkey/credentials/{credential_id}` | user | Delete a passkey and its key envelope |
+| PUT | `/auth/passkey/credentials/{credential_id}/envelope` | user | Upsert the Master Key envelope (`CipherEnvelope`, XChaCha20-Poly1305, version ≥ 2 with AAD) wrapped by this passkey's PRF-derived KEK |
+| GET | `/auth/passkey/credentials/{credential_id}/envelope` | user | Fetch the wrapped Master Key envelope for a passkey |
+
+Passkey envelope endpoints only store/return AEAD ciphertext. PRF output and the
+derived KEK stay in the browser and are never accepted by the API. Re-key
+(`POST /me/re-key`) deletes all passkey key envelopes for the user because they
+wrap the old Master Key.
 
 ## Profile & crypto identity — `/me`
 
@@ -154,7 +165,7 @@ login paths, rendered in the user's stored `locale`.
 | GET | `/me/master-key/challenge` | user | Issue a short-lived challenge for master-key proof |
 | POST | `/me/master-key/verify` | user | Verify proof of the Master Key |
 | POST | `/me/master-key/verifier` | user | Create/update the Argon2id verifier (KDF params, salt, verifier) |
-| POST | `/me/re-key` | user | Change Master Key: re-wrap identity, entry keys, friend secrets, and pending-handshake keys in one transaction |
+| POST | `/me/re-key` | user | Change Master Key: re-wrap identity, entry keys, friend secrets, and pending-handshake keys in one transaction; deletes passkey key envelopes |
 | GET | `/me/crypto-identity` | user | Public identity keys + wrapped private bundle |
 | PUT | `/me/crypto-identity` | user | Upsert identity (versioned, public keys plaintext) |
 | POST | `/me/telegram/request-link` | user | Create a one-time link code (503 if bot unconfigured) |
@@ -186,21 +197,24 @@ active share.
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
-| POST | `/entries` | user | Create an entry (metadata + wrapped key + wrapped manifest + object ids) |
-| GET | `/entries` | user | List own entries; `from`, `to`, `starred`, `sort`, `limit`, `cursor` |
-| GET | `/entries/friends` | user | List friends-visible entries from friends |
+| POST | `/entries` | user | Create an entry (metadata + tags + wrapped key + wrapped manifest + object ids) |
+| GET | `/entries` | user | List own entries; `from`, `to`, `starred`, `tag`, `sort`, `limit`, `cursor` |
+| GET | `/entries/friends` | user | List friends-visible/public entries from friends created after the friendship started |
 | GET | `/entries/public` | public | List public entries |
 | GET | `/entries/dates` | user | Entry dates for calendar highlighting |
+| GET | `/entries/tags` | user | List the caller's tags with usage counts |
 | GET | `/entries/share-key/{entry_id}` | user | Return the entry key wrapped for the caller (share recipient) |
-| GET | `/entries/{entry_id}` | user | Entry detail (owner, metadata, wrapped key/manifest, object ids) |
-| PATCH | `/entries/{entry_id}` | user | Update metadata only (`title`, `starred`, `occurred_on`, `visibility`) |
+| GET | `/entries/{entry_id}` | user | Entry detail (owner, metadata, tags, wrapped key/manifest, object ids) |
+| PATCH | `/entries/{entry_id}` | user | Update metadata (`title`, `starred`, `occurred_on`, `visibility`, `tags`); switching to `public` clears the encrypted key/manifest fields |
 | PUT | `/entries/{entry_id}/payload` | user | Replace wrapped entry key + manifest + object ids |
 | DELETE | `/entries/{entry_id}` | user | Delete an entry |
 
 `visibility` is `private`, `friends`, or `public`. Public entries may omit the
-crypto fields; the server stores their payload as-is. For `friends` entries the
-owner must have created a `Share` record (wrapped entry key) for the recipient —
-the server cannot re-wrap a master-key-wrapped key.
+crypto fields; the server stores their payload as-is. Tags are user-scoped
+plaintext metadata; updating them bumps `updated_at` so clients can refresh
+their local search index. For `friends` entries the owner must have created a
+`Share` record (wrapped entry key) for the recipient — the server cannot
+re-wrap a master-key-wrapped key.
 
 ## Friends — `/friends`
 
@@ -230,15 +244,15 @@ Handshake messages carry `type` (`handshake-v3`),
   `accept`/`reject` on a non-pending request also returns `409`.
 - `GET`/`POST` handshake-messages require the caller to be the sender or
   recipient; otherwise they return `404` to avoid leaking request existence.
-- The initiator may upload `wrapped_ephemeral_private_key` (a `CipherEnvelope`
-  wrapped with the Master Key) when creating a request. The server stores it in
-  `pending_handshake_keys` for 30 days so the initiator can complete the
-  handshake on another device. A client that started a request before this
-  feature existed can upload its wrapped key later with
-  `PUT /friends/requests/{id}/ephemeral-key`. It is deleted when the initiator
-  completes the handshake, when the recipient rejects the request, when the
-  friendship is removed, or when the TTL expires. Only the initiator can fetch
-  it.
+- Clients create the friend request first, wrap the initiator's ephemeral
+  private key with the Master Key using AAD bound to the request id and
+  recipient, and upload it with `PUT /friends/requests/{id}/ephemeral-key`.
+  `POST /friends/requests` still accepts an optional
+  `wrapped_ephemeral_private_key` for older clients. The server stores the
+  envelope in `pending_handshake_keys` for 30 days so the initiator can complete
+  the handshake on another device. It is deleted when the initiator completes
+  the handshake, when the recipient rejects the request, when the friendship is
+  removed, or when the TTL expires. Only the initiator can fetch it.
 
 ## Friend secrets — `/friend-secrets`
 
@@ -249,7 +263,9 @@ Handshake messages carry `type` (`handshake-v3`),
 | DELETE | `/friend-secrets/{friend_user_id}` | user | Delete a friend's wrapped secret (204) |
 
 These are the shared secrets wrapped by the owner's Master Key, so they survive
-IndexedDB clears and can be restored on a new device.
+IndexedDB clears and can be restored on a new device. Each wrapped envelope
+carries optional `aad_b64` and `version`; v2 envelopes bind the owner and friend
+user id through AAD, and the server stores `aad_b64` alongside the ciphertext.
 
 ## Shares — `/shares`
 

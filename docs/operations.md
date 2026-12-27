@@ -83,7 +83,10 @@ restore into a staging environment at least once per release cycle.
 
 Master Keys are client-side and cannot be rotated by operators. A user who
 changes their master password triggers the client-side re-key flow; the server
-only swaps the wrapped blobs atomically.
+only swaps the wrapped blobs atomically. Optional passkey unlock envelopes
+(`passkey_key_envelopes`) are also ciphertext: operators cannot decrypt them,
+they are covered by database backups, and they are deleted on re-key and when
+their passkey credential is removed.
 
 ## Monitoring and alerting
 
@@ -104,10 +107,12 @@ a metrics exporter before scaling beyond a single instance.
 
 ## Rate limiting behind a proxy
 
-The limiter is in-memory and keyed by client IP. Ensure the reverse proxy sets
-`X-Forwarded-For` and that the proxy itself is trusted; otherwise clients can
-spoof the header. With multiple workers or replicas, enforce global limits at
-the edge (nginx `limit_req`, Cloudflare, or an API gateway).
+The limiter is in-memory and keyed by client IP + full request path (the limit
+value is selected by path prefix). Forwarding headers are only trusted when
+`TRUST_PROXY_HEADERS=true`, so enable it only behind a proxy that overwrites
+`X-Forwarded-For` / `X-Real-IP`; otherwise clients can spoof the header. With
+multiple workers or replicas, enforce global limits at the edge (nginx
+`limit_req`, Cloudflare, or an API gateway).
 
 ## Data lifecycle and deletion
 
