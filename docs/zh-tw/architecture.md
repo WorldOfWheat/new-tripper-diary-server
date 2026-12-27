@@ -112,6 +112,7 @@ erDiagram
 | `oauth_accounts` | `(provider, sub) → user` 對應（Google / GitHub / OIDC，例如 Keycloak） |
 | `passkey_credentials` | WebAuthn credential id、公鑰、sign counter、顯示名稱 |
 | `passkey_key_envelopes` | 以 WebAuthn PRF 推導 KEK 包裝 Master Key 的每 credential XChaCha20-Poly1305 envelope（AAD 綁定 user + credential；僅密文） |
+| `recovery_key_envelopes` | 每位使用者一份，以 Argon2id 復原通行碼推導 KEK 包裝 Master Key 的 XChaCha20-Poly1305 envelope（AAD 綁定 user + version；僅密文與 KDF 參數） |
 | `refresh_tokens` | Refresh JWT 的 `jti`、到期時間、撤銷時間 |
 | `login_records` | IP + 認證方式 + 成功旗標（登入紀錄與通知用） |
 | `master_key_verifiers` | Argon2id KDF 參數、salt、verifier（絕不存 Master Key） |

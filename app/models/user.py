@@ -74,6 +74,39 @@ class PasskeyKeyEnvelope(Base):
     )
 
 
+class RecoveryKeyEnvelope(Base):
+    """Master Key wrapped by an Argon2id recovery-passphrase-derived KEK.
+
+    The server stores only the AEAD envelope and KDF parameters. The recovery
+    passphrase and the KEK never leave the browser, so a stolen database still
+    cannot decrypt diary content.
+    """
+
+    __tablename__ = "recovery_key_envelopes"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    kdf_name: Mapped[str] = mapped_column(String(50))
+    m: Mapped[int] = mapped_column(Integer)
+    t: Mapped[int] = mapped_column(Integer)
+    p: Mapped[int] = mapped_column(Integer)
+    salt_b64: Mapped[str] = mapped_column(String)
+    ciphertext_b64: Mapped[str] = mapped_column(String)
+    alg: Mapped[str] = mapped_column(String(50))
+    nonce_b64: Mapped[str] = mapped_column(String)
+    aad_b64: Mapped[str | None] = mapped_column(String, nullable=True)
+    version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+
 class MasterKeyChallenge(Base):
     __tablename__ = "master_key_challenges"
 

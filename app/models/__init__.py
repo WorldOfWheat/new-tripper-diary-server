@@ -4,6 +4,7 @@ from .user import (
     OAuthAccount,
     PasskeyCredential,
     PasskeyKeyEnvelope,
+    RecoveryKeyEnvelope,
     MasterKeyChallenge,
     MasterKeyVerifier,
     RefreshToken,

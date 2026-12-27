@@ -116,6 +116,7 @@ erDiagram
 | `oauth_accounts` | `(provider, sub) → user` mapping for Google / GitHub / OIDC (e.g. Keycloak) |
 | `passkey_credentials` | WebAuthn credential id, public key, sign counter, display name |
 | `passkey_key_envelopes` | Per-credential XChaCha20-Poly1305 envelope wrapping the Master Key with a WebAuthn PRF-derived KEK (AAD bound to user + credential; ciphertext only) |
+| `recovery_key_envelopes` | Single per-user XChaCha20-Poly1305 envelope wrapping the Master Key with an Argon2id recovery-passphrase-derived KEK (AAD bound to user + version; ciphertext + KDF params only) |
 | `refresh_tokens` | Refresh JWT `jti`, expiry, revocation timestamp |
 | `login_records` | IP + auth method + success flag (drives login history & notifications) |
 | `master_key_verifiers` | Argon2id KDF params, salt, verifier (never the Master Key) |

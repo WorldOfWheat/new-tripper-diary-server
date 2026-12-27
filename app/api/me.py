@@ -13,6 +13,7 @@ from app.db.database import get_db
 from app.models.user import (
     User,
     PasskeyKeyEnvelope,
+    RecoveryKeyEnvelope,
     MasterKeyChallenge,
     MasterKeyVerifier,
     LoginRecord,
@@ -23,6 +24,110 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 
 router = APIRouter(prefix="/me", tags=["Me", "CryptoIdentity"])
+
+
+async def _verify_master_key_proof(
+    challenge_id: str,
+    proof_b64: str,
+    user_id,
+    db: AsyncSession,
+) -> None:
+    """Verify a signed master-key challenge for the given user.
+
+    Raises the same HTTP errors as the existing re-key/verify flows. Used by
+    endpoints that mutate key material tied to the unlocked Master Key.
+    """
+    import uuid as _uuid
+
+    try:
+        challenge_uuid = _uuid.UUID(challenge_id)
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Challenge not found"
+        )
+
+    result = await db.execute(
+        select(MasterKeyChallenge).where(
+            MasterKeyChallenge.challenge_id == challenge_uuid,
+            MasterKeyChallenge.user_id == user_id,
+        )
+    )
+    challenge = result.scalar_one_or_none()
+    if not challenge:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Challenge not found"
+        )
+
+    expires_at = challenge.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Challenge expired"
+        )
+
+    result = await db.execute(
+        select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == user_id)
+    )
+    verifier = result.scalar_one_or_none()
+    if not verifier:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No master key verifier found",
+        )
+
+    try:
+        challenge_bytes = base64.b64decode(challenge.challenge_b64)
+        signature_bytes = base64.b64decode(proof_b64)
+        verifier_bytes = base64.b64decode(verifier.verifier_b64)
+        nacl.bindings.crypto_sign_open(
+            signature_bytes + challenge_bytes, verifier_bytes
+        )
+    except nacl.exceptions.BadSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Master key proof is invalid",
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Master key verification failed",
+        )
+
+
+def _validate_recovery_key(data: schemas.RecoveryKeyData) -> None:
+    """Validate the shape of a recovery-passphrase Master Key envelope."""
+    envelope = data.envelope
+    if envelope.alg != "XChaCha20-Poly1305":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported envelope algorithm.",
+        )
+    if envelope.version < 2 or not envelope.aad_b64:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Recovery key envelopes must be AAD-bound (version >= 2).",
+        )
+    if not envelope.ciphertext_b64 or not envelope.nonce_b64:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Envelope ciphertext and nonce are required.",
+        )
+    if data.kdf_params.name != "argon2id":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Recovery key KDF must be argon2id.",
+        )
+    if data.kdf_params.m <= 0 or data.kdf_params.t <= 0 or data.kdf_params.p <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid recovery key KDF parameters.",
+        )
+    if not data.salt_b64:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Recovery key KDF salt is required.",
+        )
 
 
 @router.get("", response_model=schemas.MeResponse)
@@ -109,6 +214,115 @@ async def upsert_master_key_verifier(
     return StatusOk()
 
 
+@router.get("/recovery-key", response_model=schemas.RecoveryKeyResponse)
+async def get_recovery_key(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return the recovery-passphrase envelope for the current user, if configured."""
+    result = await db.execute(
+        select(RecoveryKeyEnvelope).where(
+            RecoveryKeyEnvelope.user_id == current_user.id
+        )
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        return schemas.RecoveryKeyResponse(configured=False)
+    return schemas.RecoveryKeyResponse(
+        configured=True,
+        kdf_params=schemas.KDFParamsIn(
+            name=row.kdf_name, m=row.m, t=row.t, p=row.p
+        ),
+        salt_b64=row.salt_b64,
+        envelope=CipherEnvelope(
+            ciphertext_b64=row.ciphertext_b64,
+            alg=row.alg,
+            nonce_b64=row.nonce_b64,
+            aad_b64=row.aad_b64,
+            version=row.version,
+        ),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+@router.put("/recovery-key", response_model=StatusOk)
+async def upsert_recovery_key(
+    request: schemas.RecoveryKeyUpsertRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Store/replace the recovery-passphrase Master Key envelope.
+
+    Requires a fresh master-key proof so an authenticated session alone cannot
+    overwrite the recovery path. The server only receives ciphertext and KDF
+    parameters; the passphrase and KEK stay in the browser.
+    """
+    await _verify_master_key_proof(
+        request.challenge_id, request.proof_b64, current_user.id, db
+    )
+    _validate_recovery_key(request)
+
+    result = await db.execute(
+        select(RecoveryKeyEnvelope).where(
+            RecoveryKeyEnvelope.user_id == current_user.id
+        )
+    )
+    row = result.scalar_one_or_none()
+    envelope = request.envelope
+    if row:
+        row.kdf_name = request.kdf_params.name
+        row.m = request.kdf_params.m
+        row.t = request.kdf_params.t
+        row.p = request.kdf_params.p
+        row.salt_b64 = request.salt_b64
+        row.ciphertext_b64 = envelope.ciphertext_b64
+        row.alg = envelope.alg
+        row.nonce_b64 = envelope.nonce_b64
+        row.aad_b64 = envelope.aad_b64
+        row.version = envelope.version
+    else:
+        row = RecoveryKeyEnvelope(
+            user_id=current_user.id,
+            kdf_name=request.kdf_params.name,
+            m=request.kdf_params.m,
+            t=request.kdf_params.t,
+            p=request.kdf_params.p,
+            salt_b64=request.salt_b64,
+            ciphertext_b64=envelope.ciphertext_b64,
+            alg=envelope.alg,
+            nonce_b64=envelope.nonce_b64,
+            aad_b64=envelope.aad_b64,
+            version=envelope.version,
+        )
+        db.add(row)
+
+    await db.commit()
+    return StatusOk()
+
+
+@router.delete("/recovery-key", response_model=StatusOk)
+async def delete_recovery_key(
+    request: schemas.RecoveryKeyDeleteRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Disable the recovery-passphrase path (requires a master-key proof)."""
+    await _verify_master_key_proof(
+        request.challenge_id, request.proof_b64, current_user.id, db
+    )
+    result = await db.execute(
+        select(RecoveryKeyEnvelope).where(
+            RecoveryKeyEnvelope.user_id == current_user.id
+        )
+    )
+    row = result.scalar_one_or_none()
+    if row:
+        await db.delete(row)
+        await db.commit()
+    return StatusOk()
+
+
 @router.post("/re-key", response_model=StatusOk)
 async def re_key(
     request: schemas.ReKeyRequest,
@@ -120,6 +334,9 @@ async def re_key(
     All updates happen in a single transaction — if anything fails, everything rolls back.
     """
     import uuid as _uuid
+
+    if request.new_recovery_key is not None:
+        _validate_recovery_key(request.new_recovery_key)
 
     # 1. Verify old master key proof
     result = await db.execute(
@@ -260,6 +477,49 @@ async def re_key(
     )
     for envelope in result.scalars().all():
         await db.delete(envelope)
+
+    # 8. Recovery envelope also wraps the OLD Master Key. During a recovery
+    #    flow the client supplies a new envelope wrapping the NEW Master Key
+    #    with the same recovery passphrase; a normal password change omits it,
+    #    so the stale recovery path is removed.
+    result = await db.execute(
+        select(RecoveryKeyEnvelope).where(
+            RecoveryKeyEnvelope.user_id == current_user.id
+        )
+    )
+    existing_recovery = result.scalar_one_or_none()
+    new_recovery = request.new_recovery_key
+    if new_recovery is not None:
+        envelope = new_recovery.envelope
+        if existing_recovery:
+            existing_recovery.kdf_name = new_recovery.kdf_params.name
+            existing_recovery.m = new_recovery.kdf_params.m
+            existing_recovery.t = new_recovery.kdf_params.t
+            existing_recovery.p = new_recovery.kdf_params.p
+            existing_recovery.salt_b64 = new_recovery.salt_b64
+            existing_recovery.ciphertext_b64 = envelope.ciphertext_b64
+            existing_recovery.alg = envelope.alg
+            existing_recovery.nonce_b64 = envelope.nonce_b64
+            existing_recovery.aad_b64 = envelope.aad_b64
+            existing_recovery.version = envelope.version
+        else:
+            db.add(
+                RecoveryKeyEnvelope(
+                    user_id=current_user.id,
+                    kdf_name=new_recovery.kdf_params.name,
+                    m=new_recovery.kdf_params.m,
+                    t=new_recovery.kdf_params.t,
+                    p=new_recovery.kdf_params.p,
+                    salt_b64=new_recovery.salt_b64,
+                    ciphertext_b64=envelope.ciphertext_b64,
+                    alg=envelope.alg,
+                    nonce_b64=envelope.nonce_b64,
+                    aad_b64=envelope.aad_b64,
+                    version=envelope.version,
+                )
+            )
+    elif existing_recovery:
+        await db.delete(existing_recovery)
 
     await db.commit()
     return StatusOk()
