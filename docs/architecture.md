@@ -94,6 +94,7 @@ plaintext object ids stored on `entries`):
 erDiagram
     users ||--o{ oauth_accounts : "links"
     users ||--o{ passkey_credentials : "owns"
+    passkey_credentials ||--o| passkey_key_envelopes : "wraps master key"
     users ||--o{ refresh_tokens : "issues"
     users ||--o{ login_records : "produces"
     users ||--o{ crypto_identities : "publishes"
@@ -114,6 +115,7 @@ erDiagram
 | `users` | Account, display name, avatar, `token_version`, `telegram_chat_id`, `locale` (`en` / `zh-TW`) |
 | `oauth_accounts` | `(provider, sub) → user` mapping for Google / GitHub / OIDC (e.g. Keycloak) |
 | `passkey_credentials` | WebAuthn credential id, public key, sign counter, display name |
+| `passkey_key_envelopes` | Per-credential XChaCha20-Poly1305 envelope wrapping the Master Key with a WebAuthn PRF-derived KEK (AAD bound to user + credential; ciphertext only) |
 | `refresh_tokens` | Refresh JWT `jti`, expiry, revocation timestamp |
 | `login_records` | IP + auth method + success flag (drives login history & notifications) |
 | `master_key_verifiers` | Argon2id KDF params, salt, verifier (never the Master Key) |

@@ -89,6 +89,7 @@ Cleanup task 會刪除過期的 `master_key_challenges`、過期/已撤銷的
 erDiagram
     users ||--o{ oauth_accounts : "連結"
     users ||--o{ passkey_credentials : "擁有"
+    passkey_credentials ||--o| passkey_key_envelopes : "包裝 Master Key"
     users ||--o{ refresh_tokens : "簽發"
     users ||--o{ login_records : "產生"
     users ||--o{ crypto_identities : "發布"
@@ -110,6 +111,7 @@ erDiagram
 | `users` | 帳號、顯示名稱、頭像、`token_version`、`telegram_chat_id`、`locale`（`en` / `zh-TW`） |
 | `oauth_accounts` | `(provider, sub) → user` 對應（Google / GitHub / OIDC，例如 Keycloak） |
 | `passkey_credentials` | WebAuthn credential id、公鑰、sign counter、顯示名稱 |
+| `passkey_key_envelopes` | 以 WebAuthn PRF 推導 KEK 包裝 Master Key 的每 credential XChaCha20-Poly1305 envelope（AAD 綁定 user + credential；僅密文） |
 | `refresh_tokens` | Refresh JWT 的 `jti`、到期時間、撤銷時間 |
 | `login_records` | IP + 認證方式 + 成功旗標（登入紀錄與通知用） |
 | `master_key_verifiers` | Argon2id KDF 參數、salt、verifier（絕不存 Master Key） |

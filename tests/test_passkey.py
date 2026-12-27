@@ -12,7 +12,12 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.user import User, PasskeyCredential, MasterKeyVerifier
+from app.models.user import (
+    User,
+    PasskeyCredential,
+    PasskeyKeyEnvelope,
+    MasterKeyVerifier,
+)
 from app.api.passkey import (
     _pending_registrations,
     _pending_authentications,
@@ -90,6 +95,8 @@ class TestPasskeyRegisterBegin:
         assert response.status_code == 200
         data = response.json()
         assert "creation_options" in data
+        assert "challenge_id" in data
+        assert data["challenge_id"] in _pending_registrations
         co = data["creation_options"]
         assert co["rp"]["id"] == "localhost"
         assert co["rp"]["name"] == "Tripper Diary"
@@ -97,6 +104,8 @@ class TestPasskeyRegisterBegin:
         assert "pubKeyCredParams" in co
         assert "user" in co
         assert co["user"]["name"] == test_user.display_name
+        # PRF extension is advertised for passkey-based Master Key unlock.
+        assert co["extensions"] == {"prf": {}}
 
     @pytest.mark.asyncio
     async def test_register_begin_unauthorized(self, client: AsyncClient):
@@ -121,6 +130,32 @@ class TestPasskeyRegisterBegin:
         state_key = list(_pending_registrations.keys())[0]
         assert _pending_registrations[state_key]["user_id"] == str(test_user.id)
         assert "challenge" in _pending_registrations[state_key]
+
+    @pytest.mark.asyncio
+    async def test_register_begin_replaces_stale_pending_state(
+        self, client: AsyncClient, test_user: User
+    ):
+        """A new registration attempt drops stale pending challenges for the user."""
+        _clear_pending_state()
+        cookies = _make_auth_cookies(str(test_user.id))
+
+        first = await client.post(
+            "/api/v1/auth/passkey/register/begin",
+            json={"display_name": "First"},
+            cookies=cookies,
+        )
+        first_id = first.json()["challenge_id"]
+        second = await client.post(
+            "/api/v1/auth/passkey/register/begin",
+            json={"display_name": "Second"},
+            cookies=cookies,
+        )
+        second_id = second.json()["challenge_id"]
+
+        assert first_id != second_id
+        assert len(_pending_registrations) == 1
+        assert second_id in _pending_registrations
+        assert first_id not in _pending_registrations
 
 
 # ─── Tests for POST /auth/passkey/register/complete ────────────────────
@@ -162,15 +197,17 @@ class TestPasskeyRegisterComplete:
     ):
         _clear_pending_state()
         cookies = _make_auth_cookies(str(test_user.id))
-        await client.post(
+        begin_response = await client.post(
             "/api/v1/auth/passkey/register/begin",
             json={"display_name": "Test"},
             cookies=cookies,
         )
+        challenge_id = begin_response.json()["challenge_id"]
 
         response = await client.post(
             "/api/v1/auth/passkey/register/complete",
             json={
+                "challenge_id": challenge_id,
                 "credential": {
                     "id": "invalid-credential-id",
                     "rawId": "aW52YWxpZA",
@@ -181,7 +218,7 @@ class TestPasskeyRegisterComplete:
                     "type": "public-key",
                     "clientExtensionResults": {},
                     "transports": [],
-                }
+                },
             },
             cookies=cookies,
         )
@@ -189,21 +226,23 @@ class TestPasskeyRegisterComplete:
         assert "failed" in response.json()["error"]["message"].lower()
 
     @pytest.mark.asyncio
-    async def test_register_complete_pending_state_preserved_on_failure(
+    async def test_register_complete_consumes_pending_state_on_failure(
         self, client: AsyncClient, test_user: User, db_session: AsyncSession
     ):
         _clear_pending_state()
         cookies = _make_auth_cookies(str(test_user.id))
-        await client.post(
+        begin_response = await client.post(
             "/api/v1/auth/passkey/register/begin",
             json={"display_name": "Test"},
             cookies=cookies,
         )
+        challenge_id = begin_response.json()["challenge_id"]
         assert len(_pending_registrations) == 1
 
-        await client.post(
+        response = await client.post(
             "/api/v1/auth/passkey/register/complete",
             json={
+                "challenge_id": challenge_id,
                 "credential": {
                     "id": "bad",
                     "rawId": "YmFk",
@@ -212,11 +251,103 @@ class TestPasskeyRegisterComplete:
                         "attestationObject": "YmFk",
                     },
                     "type": "public-key",
-                }
+                },
             },
             cookies=cookies,
         )
-        assert len(_pending_registrations) == 1
+        assert response.status_code == 400
+        # One-time challenge is consumed even when verification fails so a
+        # stale challenge cannot poison the next attempt.
+        assert len(_pending_registrations) == 0
+
+    @pytest.mark.asyncio
+    async def test_register_complete_rejects_unknown_challenge_id(
+        self, client: AsyncClient, test_user: User
+    ):
+        _clear_pending_state()
+        cookies = _make_auth_cookies(str(test_user.id))
+        await client.post(
+            "/api/v1/auth/passkey/register/begin",
+            json={"display_name": "Test"},
+            cookies=cookies,
+        )
+
+        response = await client.post(
+            "/api/v1/auth/passkey/register/complete",
+            json={
+                "challenge_id": "does-not-exist",
+                "credential": {
+                    "id": "bad",
+                    "rawId": "YmFk",
+                    "response": {
+                        "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIn0",
+                        "attestationObject": "YmFk",
+                    },
+                    "type": "public-key",
+                },
+            },
+            cookies=cookies,
+        )
+        assert response.status_code == 400
+        assert "No pending registration" in response.json()["error"]["message"]
+
+    @pytest.mark.asyncio
+    async def test_register_complete_matches_challenge_without_challenge_id(
+        self, client: AsyncClient, test_user: User
+    ):
+        """Legacy clients that omit challenge_id are matched by clientDataJSON."""
+        _clear_pending_state()
+        cookies = _make_auth_cookies(str(test_user.id))
+        begin_response = await client.post(
+            "/api/v1/auth/passkey/register/begin",
+            json={"display_name": "Test"},
+            cookies=cookies,
+        )
+        challenge_id = begin_response.json()["challenge_id"]
+        expected_challenge = _pending_registrations[challenge_id]["challenge"]
+        challenge_b64url = (
+            base64.urlsafe_b64encode(expected_challenge).decode("utf-8").rstrip("=")
+        )
+        client_data = base64.b64encode(
+            (
+                '{"type":"webauthn.create","challenge":"'
+                + challenge_b64url
+                + '","origin":"http://localhost:3000"}'
+            ).encode("utf-8")
+        ).decode("utf-8")
+
+        with patch("app.api.passkey.verify_registration_response") as mock_verify:
+            mock_verify.return_value = MagicMock(
+                credential_public_key=bytes(range(32)),
+                sign_count=1,
+            )
+            response = await client.post(
+                "/api/v1/auth/passkey/register/complete",
+                json={
+                    "credential": {
+                        "id": "matched-without-id",
+                        "rawId": base64.b64encode(
+                            b"matched-without-id"
+                        ).decode("utf-8"),
+                        "response": {
+                            "clientDataJSON": client_data,
+                            "attestationObject": base64.b64encode(
+                                b"fake_attestation"
+                            ).decode("utf-8"),
+                        },
+                        "type": "public-key",
+                    }
+                },
+                cookies=cookies,
+            )
+
+        assert response.status_code == 200, response.text
+        mock_verify.assert_called_once()
+        assert (
+            mock_verify.call_args.kwargs["expected_challenge"]
+            == expected_challenge
+        )
+        assert len(_pending_registrations) == 0
 
 
 # ─── Tests for POST /auth/passkey/login/begin ──────────────────────────
@@ -429,6 +560,399 @@ class TestPasskeyLoginComplete:
 
 
 # ─── Tests for config / RP settings ────────────────────────────────────
+
+
+# ─── Master Key envelope (PRF unlock) ─────────────────────────────────
+
+
+def _sample_envelope_payload() -> dict:
+    return {
+        "ciphertext_b64": base64.b64encode(b"wrapped-master-key").decode("utf-8"),
+        "alg": "XChaCha20-Poly1305",
+        "nonce_b64": base64.b64encode(bytes(range(24))).decode("utf-8"),
+        "aad_b64": base64.b64encode(b"fake-aad").decode("utf-8"),
+        "version": 2,
+    }
+
+
+def _add_credential(
+    db_session: AsyncSession,
+    user: User,
+    credential_id: str,
+    display_name: str = "Envelope Passkey",
+) -> PasskeyCredential:
+    cred = PasskeyCredential(
+        user_id=user.id,
+        credential_id=credential_id,
+        public_key_b64=base64.b64encode(bytes(range(32))).decode("utf-8"),
+        sign_count=0,
+        display_name=display_name,
+    )
+    db_session.add(cred)
+    return cred
+
+
+class TestPasskeyKeyEnvelope:
+    @pytest.mark.asyncio
+    async def test_upsert_and_get_envelope(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        db_session.add(_add_credential(db_session, test_user, "env-cred"))
+        await db_session.commit()
+        cookies = _make_auth_cookies(str(test_user.id))
+        payload = _sample_envelope_payload()
+
+        put_resp = await client.put(
+            "/api/v1/auth/passkey/credentials/env-cred/envelope",
+            json=payload,
+            cookies=cookies,
+        )
+        assert put_resp.status_code == 200, put_resp.text
+        assert put_resp.json() == {"status": "ok"}
+
+        get_resp = await client.get(
+            "/api/v1/auth/passkey/credentials/env-cred/envelope",
+            cookies=cookies,
+        )
+        assert get_resp.status_code == 200
+        assert get_resp.json() == payload
+
+    @pytest.mark.asyncio
+    async def test_upsert_overwrites_envelope(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        db_session.add(_add_credential(db_session, test_user, "env-update"))
+        await db_session.commit()
+        cookies = _make_auth_cookies(str(test_user.id))
+        payload = _sample_envelope_payload()
+        await client.put(
+            "/api/v1/auth/passkey/credentials/env-update/envelope",
+            json=payload,
+            cookies=cookies,
+        )
+
+        updated = dict(payload)
+        updated["ciphertext_b64"] = base64.b64encode(b"new-wrapped-key").decode(
+            "utf-8"
+        )
+        put_resp = await client.put(
+            "/api/v1/auth/passkey/credentials/env-update/envelope",
+            json=updated,
+            cookies=cookies,
+        )
+        assert put_resp.status_code == 200
+
+        get_resp = await client.get(
+            "/api/v1/auth/passkey/credentials/env-update/envelope",
+            cookies=cookies,
+        )
+        assert get_resp.json()["ciphertext_b64"] == updated["ciphertext_b64"]
+
+    @pytest.mark.asyncio
+    async def test_get_missing_envelope(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        db_session.add(_add_credential(db_session, test_user, "env-missing"))
+        await db_session.commit()
+        cookies = _make_auth_cookies(str(test_user.id))
+
+        response = await client.get(
+            "/api/v1/auth/passkey/credentials/env-missing/envelope",
+            cookies=cookies,
+        )
+        assert response.status_code == 404
+        assert "envelope" in response.json()["error"]["message"].lower()
+
+    @pytest.mark.asyncio
+    async def test_envelope_requires_owned_credential(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        other_user = User(display_name="other-env@example.com")
+        db_session.add(other_user)
+        await db_session.commit()
+        await db_session.refresh(other_user)
+        db_session.add(_add_credential(db_session, other_user, "other-env-cred"))
+        await db_session.commit()
+
+        cookies = _make_auth_cookies(str(test_user.id))
+        payload = _sample_envelope_payload()
+        put_resp = await client.put(
+            "/api/v1/auth/passkey/credentials/other-env-cred/envelope",
+            json=payload,
+            cookies=cookies,
+        )
+        assert put_resp.status_code == 404
+
+        get_resp = await client.get(
+            "/api/v1/auth/passkey/credentials/other-env-cred/envelope",
+            cookies=cookies,
+        )
+        assert get_resp.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_envelope_requires_auth(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        db_session.add(_add_credential(db_session, test_user, "env-unauth"))
+        await db_session.commit()
+        payload = _sample_envelope_payload()
+
+        put_resp = await client.put(
+            "/api/v1/auth/passkey/credentials/env-unauth/envelope",
+            json=payload,
+        )
+        assert put_resp.status_code == 401
+
+        get_resp = await client.get(
+            "/api/v1/auth/passkey/credentials/env-unauth/envelope"
+        )
+        assert get_resp.status_code == 401
+
+    @pytest.mark.asyncio
+    async def test_envelope_validation(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        db_session.add(_add_credential(db_session, test_user, "env-validate"))
+        await db_session.commit()
+        cookies = _make_auth_cookies(str(test_user.id))
+
+        bad_alg = _sample_envelope_payload()
+        bad_alg["alg"] = "None"
+        resp = await client.put(
+            "/api/v1/auth/passkey/credentials/env-validate/envelope",
+            json=bad_alg,
+            cookies=cookies,
+        )
+        assert resp.status_code == 400
+
+        old_version = _sample_envelope_payload()
+        old_version["version"] = 1
+        resp = await client.put(
+            "/api/v1/auth/passkey/credentials/env-validate/envelope",
+            json=old_version,
+            cookies=cookies,
+        )
+        assert resp.status_code == 400
+
+        no_aad = _sample_envelope_payload()
+        no_aad["aad_b64"] = None
+        resp = await client.put(
+            "/api/v1/auth/passkey/credentials/env-validate/envelope",
+            json=no_aad,
+            cookies=cookies,
+        )
+        assert resp.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_list_and_rename_report_has_key_envelope(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        db_session.add(_add_credential(db_session, test_user, "env-list"))
+        await db_session.commit()
+        cookies = _make_auth_cookies(str(test_user.id))
+
+        await client.put(
+            "/api/v1/auth/passkey/credentials/env-list/envelope",
+            json=_sample_envelope_payload(),
+            cookies=cookies,
+        )
+
+        list_resp = await client.get(
+            "/api/v1/auth/passkey/credentials", cookies=cookies
+        )
+        assert list_resp.status_code == 200
+        items = list_resp.json()["credentials"]
+        assert len(items) == 1
+        assert items[0]["has_key_envelope"] is True
+
+        rename_resp = await client.patch(
+            "/api/v1/auth/passkey/credentials/env-list",
+            json={"display_name": "Renamed"},
+            cookies=cookies,
+        )
+        assert rename_resp.status_code == 200
+        assert rename_resp.json()["has_key_envelope"] is True
+
+    @pytest.mark.asyncio
+    async def test_delete_credential_removes_envelope(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        db_session.add(_add_credential(db_session, test_user, "env-delete"))
+        await db_session.commit()
+        cookies = _make_auth_cookies(str(test_user.id))
+        await client.put(
+            "/api/v1/auth/passkey/credentials/env-delete/envelope",
+            json=_sample_envelope_payload(),
+            cookies=cookies,
+        )
+
+        del_resp = await client.delete(
+            "/api/v1/auth/passkey/credentials/env-delete", cookies=cookies
+        )
+        assert del_resp.status_code == 200
+
+        from sqlalchemy import select as sa_select
+
+        result = await db_session.execute(
+            sa_select(PasskeyKeyEnvelope).where(
+                PasskeyKeyEnvelope.credential_id == "env-delete"
+            )
+        )
+        assert result.scalar_one_or_none() is None
+
+    @pytest.mark.asyncio
+    async def test_login_complete_returns_key_envelope(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        _clear_pending_state()
+        db_session.add(
+            MasterKeyVerifier(
+                user_id=test_user.id,
+                version=1,
+                kdf_name="argon2id",
+                m=1024,
+                t=2,
+                p=1,
+                salt_b64="dGVzdF9zYWx0",
+                verifier_b64="dGVzdF92ZXJpZmllcg",
+            )
+        )
+        db_session.add(_add_credential(db_session, test_user, "env-login"))
+        await db_session.commit()
+        cookies = _make_auth_cookies(str(test_user.id))
+        payload = _sample_envelope_payload()
+        await client.put(
+            "/api/v1/auth/passkey/credentials/env-login/envelope",
+            json=payload,
+            cookies=cookies,
+        )
+
+        begin_resp = await client.post("/api/v1/auth/passkey/login/begin")
+        challenge_b64 = begin_resp.json()["request_options"]["challenge"]
+
+        with patch("app.api.passkey.verify_authentication_response") as mock_verify:
+            mock_verify.return_value = MagicMock(new_sign_count=1)
+            response = await client.post(
+                "/api/v1/auth/passkey/login/complete",
+                json={"credential": _make_credential_json("env-login", challenge_b64)},
+            )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["key_envelope"] == payload
+
+    @pytest.mark.asyncio
+    async def test_login_complete_without_envelope_returns_null(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        _clear_pending_state()
+        db_session.add(
+            MasterKeyVerifier(
+                user_id=test_user.id,
+                version=1,
+                kdf_name="argon2id",
+                m=1024,
+                t=2,
+                p=1,
+                salt_b64="dGVzdF9zYWx0",
+                verifier_b64="dGVzdF92ZXJpZmllcg",
+            )
+        )
+        db_session.add(_add_credential(db_session, test_user, "env-none-login"))
+        await db_session.commit()
+
+        begin_resp = await client.post("/api/v1/auth/passkey/login/begin")
+        challenge_b64 = begin_resp.json()["request_options"]["challenge"]
+
+        with patch("app.api.passkey.verify_authentication_response") as mock_verify:
+            mock_verify.return_value = MagicMock(new_sign_count=1)
+            response = await client.post(
+                "/api/v1/auth/passkey/login/complete",
+                json={
+                    "credential": _make_credential_json(
+                        "env-none-login", challenge_b64
+                    )
+                },
+            )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["key_envelope"] is None
+
+
+    @pytest.mark.asyncio
+    async def test_rekey_deletes_passkey_envelopes(
+        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+    ):
+        import os
+        import nacl.bindings
+
+        db_session.add(_add_credential(db_session, test_user, "env-rekey"))
+        await db_session.commit()
+        cookies = _make_auth_cookies(str(test_user.id))
+        await client.put(
+            "/api/v1/auth/passkey/credentials/env-rekey/envelope",
+            json=_sample_envelope_payload(),
+            cookies=cookies,
+        )
+
+        seed = os.urandom(32)
+        pk, sk = nacl.bindings.crypto_sign_seed_keypair(seed)
+        verifier_b64 = base64.b64encode(pk).decode("utf-8")
+        res = await client.post(
+            "/api/v1/me/master-key/verifier",
+            json={
+                "verifier_version": 1,
+                "kdf_params": {"name": "argon2id", "m": 3, "t": 1, "p": 1},
+                "salt_b64": "dGVzdC1zYWx0",
+                "verifier_b64": verifier_b64,
+            },
+            cookies=cookies,
+        )
+        assert res.status_code == 200
+
+        res = await client.get(
+            "/api/v1/me/master-key/challenge", cookies=cookies
+        )
+        challenge = res.json()
+        challenge_bytes = base64.b64decode(challenge["challenge_b64"])
+        signed = nacl.bindings.crypto_sign(challenge_bytes, sk)
+        old_proof_b64 = base64.b64encode(
+            signed[: nacl.bindings.crypto_sign_BYTES]
+        ).decode("utf-8")
+
+        new_pk, _ = nacl.bindings.crypto_sign_seed_keypair(os.urandom(32))
+        payload = {
+            "old_challenge_id": challenge["challenge_id"],
+            "old_proof_b64": old_proof_b64,
+            "new_verifier": {
+                "verifier_version": 2,
+                "kdf_params": {"name": "argon2id", "m": 4, "t": 2, "p": 2},
+                "salt_b64": "bmV3LXNhbHQ=",
+                "verifier_b64": base64.b64encode(new_pk).decode("utf-8"),
+            },
+            "new_private_keys_wrapped_by_master": {
+                "ciphertext_b64": "new_ct",
+                "alg": "XChaCha20-Poly1305",
+                "nonce_b64": "new_nonce",
+                "version": 2,
+            },
+        }
+        res = await client.post("/api/v1/me/re-key", json=payload, cookies=cookies)
+        assert res.status_code == 200, res.text
+
+        from sqlalchemy import select as sa_select
+
+        result = await db_session.execute(
+            sa_select(PasskeyKeyEnvelope).where(
+                PasskeyKeyEnvelope.credential_id == "env-rekey"
+            )
+        )
+        assert result.scalar_one_or_none() is None
+
+        list_resp = await client.get(
+            "/api/v1/auth/passkey/credentials", cookies=cookies
+        )
+        assert list_resp.json()["credentials"][0]["has_key_envelope"] is False
 
 
 class TestPasskeyConfig:
@@ -792,10 +1316,10 @@ class TestPasskeyDeleteCredential:
 
 
 def _make_registration_credential_json(
-    credential_id: str, display_name: str = "Test"
+    credential_id: str, display_name: str = "Test", challenge_id: str | None = None
 ) -> dict:
     """Build a browser-like registration credential payload."""
-    return {
+    payload = {
         "credential": {
             "id": credential_id,
             "rawId": base64.b64encode(credential_id.encode()).decode("utf-8"),
@@ -813,6 +1337,9 @@ def _make_registration_credential_json(
             "displayName": display_name,
         }
     }
+    if challenge_id is not None:
+        payload["challenge_id"] = challenge_id
+    return payload
 
 
 class TestPasskeyRegisterCompleteSuccess:
@@ -823,11 +1350,12 @@ class TestPasskeyRegisterCompleteSuccess:
         """A valid (mocked) registration persists the credential and clears state."""
         _clear_pending_state()
         cookies = _make_auth_cookies(str(test_user.id))
-        await client.post(
+        begin_response = await client.post(
             "/api/v1/auth/passkey/register/begin",
             json={"display_name": "Test"},
             cookies=cookies,
         )
+        challenge_id = begin_response.json()["challenge_id"]
         assert len(_pending_registrations) == 1
 
         with patch("app.api.passkey.verify_registration_response") as mock_verify:
@@ -837,7 +1365,9 @@ class TestPasskeyRegisterCompleteSuccess:
             )
             response = await client.post(
                 "/api/v1/auth/passkey/register/complete",
-                json=_make_registration_credential_json("brand-new-cred", "My Key"),
+                json=_make_registration_credential_json(
+                    "brand-new-cred", "My Key", challenge_id
+                ),
                 cookies=cookies,
             )
 
@@ -868,11 +1398,12 @@ class TestPasskeyRegisterCompleteSuccess:
         """A verification result without a public key stores an empty string."""
         _clear_pending_state()
         cookies = _make_auth_cookies(str(test_user.id))
-        await client.post(
+        begin_response = await client.post(
             "/api/v1/auth/passkey/register/begin",
             json={"display_name": "Test"},
             cookies=cookies,
         )
+        challenge_id = begin_response.json()["challenge_id"]
 
         with patch("app.api.passkey.verify_registration_response") as mock_verify:
             mock_verify.return_value = MagicMock(
@@ -881,7 +1412,9 @@ class TestPasskeyRegisterCompleteSuccess:
             )
             response = await client.post(
                 "/api/v1/auth/passkey/register/complete",
-                json=_make_registration_credential_json("no-pubkey-cred"),
+                json=_make_registration_credential_json(
+                    "no-pubkey-cred", challenge_id=challenge_id
+                ),
                 cookies=cookies,
             )
 
@@ -917,11 +1450,12 @@ class TestPasskeyRegisterCompleteSuccess:
         await db_session.commit()
 
         cookies = _make_auth_cookies(str(test_user.id))
-        await client.post(
+        begin_response = await client.post(
             "/api/v1/auth/passkey/register/begin",
             json={"display_name": "Test"},
             cookies=cookies,
         )
+        challenge_id = begin_response.json()["challenge_id"]
 
         with patch("app.api.passkey.verify_registration_response") as mock_verify:
             mock_verify.return_value = MagicMock(
@@ -930,7 +1464,9 @@ class TestPasskeyRegisterCompleteSuccess:
             )
             response = await client.post(
                 "/api/v1/auth/passkey/register/complete",
-                json=_make_registration_credential_json("duplicate-cred-id"),
+                json=_make_registration_credential_json(
+                    "duplicate-cred-id", challenge_id=challenge_id
+                ),
                 cookies=cookies,
             )
 

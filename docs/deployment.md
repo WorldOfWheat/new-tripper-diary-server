@@ -60,6 +60,10 @@ aliases for the `OIDC_*` variables.
 | `PASSKEY_RP_ID` | `localhost` | Relying Party ID (registrable domain in production) |
 | `PASSKEY_RP_ORIGIN` | `http://localhost:3000` | Must match the browser origin exactly |
 
+Passkeys are also offered the WebAuthn PRF extension for optional Master Key
+unlock; no server configuration is needed and authenticators without PRF still
+work for login with the master-password fallback.
+
 ### Notifications
 
 | Variable | Default | Notes |

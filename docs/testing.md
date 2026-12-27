@@ -47,7 +47,7 @@ always wins.
 | ---- | ------ |
 | `tests/conftest.py` | Engine/session fixtures, in-process client, users, auth cookies, OAuth mocks |
 | `tests/test_auth*.py` | OAuth providers/callbacks (Google, GitHub, OIDC), refresh rotation, logout |
-| `tests/test_passkey.py` | WebAuthn registration/login, credential list/rename/delete |
+| `tests/test_passkey.py` | WebAuthn registration/login, one-time registration challenge (`challenge_id`, stale cleanup, legacy clientDataJSON matching), credential list/rename/delete, PRF envelope CRUD/ownership/validation, login `key_envelope`, re-key cleanup |
 | `tests/test_me*.py` | Profile, master-key verify/verifier/change, re-key, login history, Telegram link |
 | `tests/test_deps.py` | Token parsing, IP resolution, auth dependency edge cases |
 | `tests/test_friends_and_shares.py` | Identity lookup, `handshake-v3` relay, friend accept, entry sharing |

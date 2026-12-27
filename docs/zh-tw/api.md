@@ -133,13 +133,19 @@
 | Method | Path | Auth | 說明 |
 | ------ | ---- | ---- | ---- |
 | GET | `/auth/passkey/status` | 公開 | `{ "passkey_enabled": bool }` |
-| POST | `/auth/passkey/register/begin` | 使用者 | 回傳 `PublicKeyCredentialCreationOptions` |
-| POST | `/auth/passkey/register/complete` | 使用者 | 驗證 attestation、儲存 credential |
+| POST | `/auth/passkey/register/begin` | 使用者 | 回傳 `challenge_id` + `PublicKeyCredentialCreationOptions`（含 `extensions.prf`）；同時清除該使用者較舊的 pending 註冊 |
+| POST | `/auth/passkey/register/complete` | 使用者 | 接受 `{credential, challenge_id?}`；一次性 challenge 不論成功或失敗都會消耗（舊用戶端以 `clientDataJSON` 的 challenge 比對），驗證 attestation 並儲存 credential |
 | POST | `/auth/passkey/login/begin` | 公開 | 回傳 `PublicKeyCredentialRequestOptions` + `challenge_id` |
-| POST | `/auth/passkey/login/complete` | 公開 | 驗證 assertion、設定 cookie、更新 sign count |
-| GET | `/auth/passkey/credentials` | 使用者 | 列出呼叫者的 passkey |
+| POST | `/auth/passkey/login/complete` | 公開 | 驗證 assertion、設定 cookie、更新 sign count；若該 credential 有 envelope 會一併回傳 `key_envelope` |
+| GET | `/auth/passkey/credentials` | 使用者 | 列出呼叫者的 passkey（含 `has_key_envelope`） |
 | PATCH | `/auth/passkey/credentials/{credential_id}` | 使用者 | 重新命名 passkey |
-| DELETE | `/auth/passkey/credentials/{credential_id}` | 使用者 | 刪除 passkey |
+| DELETE | `/auth/passkey/credentials/{credential_id}` | 使用者 | 刪除 passkey 及其 key envelope |
+| PUT | `/auth/passkey/credentials/{credential_id}/envelope` | 使用者 | 新增/更新以該 passkey 的 PRF 推導 KEK 包裝的 Master Key envelope（`CipherEnvelope`、XChaCha20-Poly1305、version ≥ 2 且含 AAD） |
+| GET | `/auth/passkey/credentials/{credential_id}/envelope` | 使用者 | 取得該 passkey 的包裝後 Master Key envelope |
+
+Passkey envelope 端點只儲存／回傳 AEAD 密文；PRF 輸出與推導出的 KEK 留在瀏覽器，
+API 不接受也不回傳。`POST /me/re-key` 會刪除該使用者所有 passkey key envelope，
+因為它們包裝的是舊 Master Key。
 
 ## 個人資料與密碼身分 — `/me`
 
@@ -150,7 +156,7 @@
 | GET | `/me/master-key/challenge` | 使用者 | 簽發短期 challenge 以證明 Master Key |
 | POST | `/me/master-key/verify` | 使用者 | 驗證 Master Key 證明 |
 | POST | `/me/master-key/verifier` | 使用者 | 建立/更新 Argon2id verifier（KDF 參數、salt、verifier） |
-| POST | `/me/re-key` | 使用者 | 變更 Master Key：在同一交易中重新包裝身分、entry key、朋友共享密鑰與 pending handshake 金鑰 |
+| POST | `/me/re-key` | 使用者 | 變更 Master Key：在同一交易中重新包裝身分、entry key、朋友共享密鑰與 pending handshake 金鑰，並刪除 passkey key envelope |
 | GET | `/me/crypto-identity` | 使用者 | 公開身分金鑰 + 包裝後的私鑰 bundle |
 | PUT | `/me/crypto-identity` | 使用者 | 建立/更新身分（版本化，公鑰為明文） |
 | POST | `/me/telegram/request-link` | 使用者 | 建立一次性連結碼（bot 未設定時回 503） |

@@ -141,13 +141,20 @@ login paths, rendered in the user's stored `locale`.
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
 | GET | `/auth/passkey/status` | public | `{ "passkey_enabled": bool }` |
-| POST | `/auth/passkey/register/begin` | user | Return `PublicKeyCredentialCreationOptions` |
-| POST | `/auth/passkey/register/complete` | user | Verify attestation, store credential |
+| POST | `/auth/passkey/register/begin` | user | Return `challenge_id` + `PublicKeyCredentialCreationOptions` (including `extensions.prf`); replaces older pending registrations for the user |
+| POST | `/auth/passkey/register/complete` | user | Accept `{credential, challenge_id?}`; the one-time challenge is consumed on success or failure (legacy clients matched by `clientDataJSON` challenge), verify attestation, store credential |
 | POST | `/auth/passkey/login/begin` | public | Return `PublicKeyCredentialRequestOptions` + `challenge_id` |
-| POST | `/auth/passkey/login/complete` | public | Verify assertion, set cookies, update sign count |
-| GET | `/auth/passkey/credentials` | user | List the caller's passkeys |
+| POST | `/auth/passkey/login/complete` | public | Verify assertion, set cookies, update sign count; includes `key_envelope` for the credential if present |
+| GET | `/auth/passkey/credentials` | user | List the caller's passkeys (each with `has_key_envelope`) |
 | PATCH | `/auth/passkey/credentials/{credential_id}` | user | Rename a passkey |
-| DELETE | `/auth/passkey/credentials/{credential_id}` | user | Delete a passkey |
+| DELETE | `/auth/passkey/credentials/{credential_id}` | user | Delete a passkey and its key envelope |
+| PUT | `/auth/passkey/credentials/{credential_id}/envelope` | user | Upsert the Master Key envelope (`CipherEnvelope`, XChaCha20-Poly1305, version ≥ 2 with AAD) wrapped by this passkey's PRF-derived KEK |
+| GET | `/auth/passkey/credentials/{credential_id}/envelope` | user | Fetch the wrapped Master Key envelope for a passkey |
+
+Passkey envelope endpoints only store/return AEAD ciphertext. PRF output and the
+derived KEK stay in the browser and are never accepted by the API. Re-key
+(`POST /me/re-key`) deletes all passkey key envelopes for the user because they
+wrap the old Master Key.
 
 ## Profile & crypto identity — `/me`
 
@@ -158,7 +165,7 @@ login paths, rendered in the user's stored `locale`.
 | GET | `/me/master-key/challenge` | user | Issue a short-lived challenge for master-key proof |
 | POST | `/me/master-key/verify` | user | Verify proof of the Master Key |
 | POST | `/me/master-key/verifier` | user | Create/update the Argon2id verifier (KDF params, salt, verifier) |
-| POST | `/me/re-key` | user | Change Master Key: re-wrap identity, entry keys, friend secrets, and pending-handshake keys in one transaction |
+| POST | `/me/re-key` | user | Change Master Key: re-wrap identity, entry keys, friend secrets, and pending-handshake keys in one transaction; deletes passkey key envelopes |
 | GET | `/me/crypto-identity` | user | Public identity keys + wrapped private bundle |
 | PUT | `/me/crypto-identity` | user | Upsert identity (versioned, public keys plaintext) |
 | POST | `/me/telegram/request-link` | user | Create a one-time link code (503 if bot unconfigured) |

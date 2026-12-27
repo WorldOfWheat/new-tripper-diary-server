@@ -2,6 +2,8 @@ from .base import Base
 from .user import (
     User,
     OAuthAccount,
+    PasskeyCredential,
+    PasskeyKeyEnvelope,
     MasterKeyChallenge,
     MasterKeyVerifier,
     RefreshToken,

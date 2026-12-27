@@ -12,6 +12,7 @@ from app.schemas.core import StatusOk, CipherEnvelope
 from app.db.database import get_db
 from app.models.user import (
     User,
+    PasskeyKeyEnvelope,
     MasterKeyChallenge,
     MasterKeyVerifier,
     LoginRecord,
@@ -247,6 +248,18 @@ async def re_key(
                 row.nonce_b64 = rewrapped.nonce_b64
                 row.aad_b64 = rewrapped.aad_b64
                 row.version = rewrapped.version
+
+    # 7. Passkey key envelopes wrap the OLD Master Key. Drop them so stale
+    #    envelopes are not advertised as usable; users re-enable quick unlock
+    #    for each passkey after the re-key (the PRF output cannot be recomputed
+    #    server-side or without a fresh user gesture).
+    result = await db.execute(
+        select(PasskeyKeyEnvelope).where(
+            PasskeyKeyEnvelope.user_id == current_user.id
+        )
+    )
+    for envelope in result.scalars().all():
+        await db.delete(envelope)
 
     await db.commit()
     return StatusOk()

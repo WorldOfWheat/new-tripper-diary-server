@@ -59,6 +59,9 @@ OIDC provider 以 `oidc` 名稱提供，使用 OpenID Connect discovery：
 | `PASSKEY_RP_ID` | `localhost` | Relying Party ID（正式環境為可註冊網域） |
 | `PASSKEY_RP_ORIGIN` | `http://localhost:3000` | 必須與瀏覽器 origin 完全一致 |
 
+Passkey 也會被要求提供 WebAuthn PRF extension 以選用 Master Key 解鎖；伺服器端
+不需要額外設定，不支援 PRF 的認證器仍可登入並退回主密碼流程。
+
 ### 通知
 
 | 變數 | 預設 | 說明 |

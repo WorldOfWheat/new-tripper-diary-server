@@ -46,7 +46,7 @@
 | ---- | -------- |
 | `tests/conftest.py` | Engine/session fixture、in-process client、使用者、認證 cookie、OAuth mock |
 | `tests/test_auth*.py` | OAuth provider/callback（Google、GitHub、OIDC）、refresh 輪換、登出 |
-| `tests/test_passkey.py` | WebAuthn 註冊/登入、credential 列出/改名/刪除 |
+| `tests/test_passkey.py` | WebAuthn 註冊/登入、一次性註冊 challenge（`challenge_id`、舊狀態清理、舊用戶端 clientDataJSON 比對）、credential 列出/改名/刪除、PRF envelope CRUD/所有權/驗證、登入回傳 `key_envelope`、re-key 清理 |
 | `tests/test_me*.py` | 個人資料、master-key 驗證/verifier/變更、re-key、登入紀錄、Telegram 連結 |
 | `tests/test_deps.py` | Token 解析、IP 解析、認證依賴邊界案例 |
 | `tests/test_friends_and_shares.py` | 身分查詢、`handshake-v3` 轉送、好友接受、日記分享 |

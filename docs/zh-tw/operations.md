@@ -71,7 +71,9 @@ pg_restore --clean --if-exists --no-owner \
 | `TELEGRAM_WEBHOOK_SECRET` | 沒有新 token 的請求會被 403 | 更新環境後呼叫 `POST /admin/telegram/set-webhook` |
 
 Master Key 在使用者端，營運者無法輪替。使用者變更 master password 時由用戶端
-重新包裝，server 只原子性地替換 wrapped blobs。
+重新包裝，server 只原子性地替換 wrapped blobs。選用的 passkey 解鎖 envelope
+（`passkey_key_envelopes`）同樣只是密文：營運者無法解密、會隨資料庫備份保存，
+並在 re-key 或刪除對應 passkey credential 時刪除。
 
 ## 監控與告警
 
