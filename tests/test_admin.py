@@ -12,11 +12,12 @@ from app.core.security import create_access_token
 from app.models.user import User, MasterKeyVerifier, MasterKeyChallenge, OAuthAccount
 from app.models.crypto import (
     CryptoIdentity,
+    FriendSecret,
     HandshakeMessage,
     FriendRequest,
     Friendship,
 )
-from app.models.entry import Entry, ObjectMeta
+from app.models.entry import Entry, ObjectMeta, Share, Tag, entry_tags
 from datetime import date, datetime, timezone, timedelta
 
 
@@ -188,11 +189,13 @@ async def test_delete_user_success(client: AsyncClient, admin_cookies, db_sessio
 async def test_delete_user_with_all_relations(
     client: AsyncClient, admin_cookies, db_session
 ):
-    """Delete a user that has all possible related records, covering all db.delete() calls."""
+    """Delete a user that has all possible related records, covering cascades."""
     target = User(display_name="Full User", email="full@example.com")
-    db_session.add(target)
+    friend = User(display_name="Friend User", email="friend@example.com")
+    db_session.add_all([target, friend])
     await db_session.flush()
     target_id = target.id
+    friend_id = friend.id
 
     # Master key challenge
     db_session.add(
@@ -234,7 +237,7 @@ async def test_delete_user_with_all_relations(
     # Handshake message (as sender) — needs a friend_request_id
     fr = FriendRequest(
         from_user_id=target_id,
-        to_user_id=uuid.uuid4(),
+        to_user_id=friend_id,
         status="pending",
     )
     db_session.add(fr)
@@ -258,12 +261,12 @@ async def test_delete_user_with_all_relations(
     db_session.add(
         FriendRequest(
             from_user_id=target_id,
-            to_user_id=uuid.uuid4(),
+            to_user_id=friend_id,
             status="pending",
         )
     )
     # Friendship
-    db_session.add(Friendship(user1_id=target_id, user2_id=uuid.uuid4()))
+    db_session.add(Friendship(user1_id=target_id, user2_id=friend_id))
     # OAuth account
     db_session.add(OAuthAccount(provider="google", sub="sub123", user_id=target_id))
     # ObjectMeta (for S3 deletion)
@@ -278,14 +281,39 @@ async def test_delete_user_with_all_relations(
             checksum_sha256_b64="checksum",
         )
     )
-    # Entry
+    # Entry, tag, share and friend secret
+    entry = Entry(
+        user_id=target_id,
+        title="Entry",
+        occurred_on=date(2026, 6, 1),
+        text_object_id=uuid.uuid4(),
+        image_object_ids=[],
+    )
+    tag = Tag(user_id=target_id, name="trip", normalized_name="trip")
+    db_session.add_all([entry, tag])
+    await db_session.flush()
+    await db_session.execute(
+        entry_tags.insert().values(entry_id=entry.entry_id, tag_id=tag.tag_id)
+    )
     db_session.add(
-        Entry(
+        Share(
+            entry_id=entry.entry_id,
+            from_user_id=target_id,
+            to_user_id=friend_id,
+            key_ciphertext="ct",
+            key_alg="XChaCha20-Poly1305",
+            key_nonce="nonce",
+            key_version=2,
+        )
+    )
+    db_session.add(
+        FriendSecret(
             user_id=target_id,
-            title="Entry",
-            occurred_on=date(2026, 6, 1),
-            text_object_id=uuid.uuid4(),
-            image_object_ids=[],
+            friend_user_id=friend_id,
+            ciphertext_b64="ct",
+            alg="XChaCha20-Poly1305",
+            nonce_b64="nonce",
+            version=2,
         )
     )
     await db_session.commit()
@@ -319,6 +347,27 @@ async def test_delete_user_with_all_relations(
                 select(CryptoIdentity).where(CryptoIdentity.user_id == target_id)
             )
             assert result.scalar_one_or_none() is None
+            for model, column in (
+                (Entry, Entry.user_id),
+                (Tag, Tag.user_id),
+                (ObjectMeta, ObjectMeta.user_id),
+                (FriendRequest, FriendRequest.from_user_id),
+                (HandshakeMessage, HandshakeMessage.sender_id),
+                (Friendship, Friendship.user1_id),
+                (Share, Share.from_user_id),
+                (Friendship, Friendship.user2_id),
+                (FriendSecret, FriendSecret.user_id),
+                (OAuthAccount, OAuthAccount.user_id),
+            ):
+                rows = await db_session.execute(
+                    select(model).where(column == target_id)
+                )
+                assert rows.scalars().all() == []
+
+            friend_result = await db_session.execute(
+                select(User).where(User.id == friend_id)
+            )
+            assert friend_result.scalar_one_or_none() is not None
 
 
 @pytest.mark.asyncio

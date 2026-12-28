@@ -41,9 +41,16 @@ async def test_friend_secrets_requires_auth(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_friend_secrets_crud(client: AsyncClient, auth_cookies: dict[str, str]):
+async def test_friend_secrets_crud(
+    client: AsyncClient, auth_cookies: dict[str, str], db_session
+):
     """Test creating, reading, and deleting friend secrets."""
-    friend_id = "00000000-0000-0000-0000-000000000042"
+    from app.models.user import User
+
+    friend = User(display_name="Friend User", email="friend-secret@example.com")
+    db_session.add(friend)
+    await db_session.commit()
+    friend_id = str(friend.id)
 
     # Create
     res = await client.put(

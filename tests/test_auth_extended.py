@@ -292,7 +292,9 @@ async def test_refresh_token_revoked(client: AsyncClient, db_session):
 
 
 @pytest.mark.asyncio
-async def test_refresh_token_user_not_found(client: AsyncClient, db_session):
+async def test_refresh_token_user_not_found(
+    client: AsyncClient, db_session, foreign_keys_off
+):
     """Test refresh when the user no longer exists returns 401."""
     from app.models.user import RefreshToken
     from datetime import datetime, timezone
