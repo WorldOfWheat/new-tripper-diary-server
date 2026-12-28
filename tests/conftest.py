@@ -19,7 +19,7 @@ from app.core.security import create_access_token
 # Make JSONB work with SQLite by registering a type override.
 # This is needed because the Entry model uses JSONB (PostgreSQL-specific)
 # and tests run on SQLite in-memory.
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.sqlite import base as sqlite_dialect
@@ -37,6 +37,7 @@ def _set_sqlite_pragma(dbapi_connection, connection_record):
     """Enable WAL mode for SQLite."""
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA foreign_keys=ON")
     cursor.close()
 
 
@@ -86,6 +87,20 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
     """Fixture to get a direct database session for tests."""
     async with TestingSessionLocal() as session:
         yield session
+
+
+@pytest_asyncio.fixture
+async def foreign_keys_off(
+    db_session: AsyncSession,
+) -> AsyncGenerator[AsyncSession, None]:
+    """Temporarily disable SQLite FK checks to create legacy orphan rows."""
+    await db_session.execute(text("PRAGMA foreign_keys=OFF"))
+    try:
+        yield db_session
+    finally:
+        await db_session.rollback()
+        await db_session.execute(text("PRAGMA foreign_keys=ON"))
+        await db_session.commit()
 
 
 @pytest_asyncio.fixture

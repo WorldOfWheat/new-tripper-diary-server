@@ -131,7 +131,9 @@ async def test_webhook_link_success(client: AsyncClient, test_user, db_session):
 
 
 @pytest.mark.asyncio
-async def test_webhook_link_user_not_found(client: AsyncClient, db_session):
+async def test_webhook_link_user_not_found(
+    client: AsyncClient, db_session, foreign_keys_off
+):
     """When link code references a non-existent user, sends error."""
     import uuid
     from app.models.user import TelegramLinkCode

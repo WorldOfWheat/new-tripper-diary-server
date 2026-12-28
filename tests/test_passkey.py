@@ -1480,7 +1480,11 @@ class TestPasskeyRegisterCompleteSuccess:
 class TestPasskeyLoginCompleteErrors:
     @pytest.mark.asyncio
     async def test_login_complete_user_not_found(
-        self, client: AsyncClient, db_session: AsyncSession, test_user: User
+        self,
+        client: AsyncClient,
+        db_session: AsyncSession,
+        test_user: User,
+        foreign_keys_off,
     ):
         """Credential exists but its owning user row is gone → 401 'User not found'."""
         _clear_pending_state()

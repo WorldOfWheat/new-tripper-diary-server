@@ -1,18 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, or_, text
+from sqlalchemy import select
 from uuid import UUID
 
 from app.schemas.core import StatusOk
 from app.db.database import get_db
-from app.models.user import User, MasterKeyVerifier, MasterKeyChallenge
-from app.models.crypto import (
-    CryptoIdentity,
-    FriendRequest,
-    HandshakeMessage,
-    PendingHandshakeKey,
-    Friendship,
-)
+from app.models.user import User, MasterKeyVerifier
 from app.models.entry import Entry, ObjectMeta
 from app.models.user import LoginRecord
 from app.api.deps import get_current_admin
@@ -253,174 +246,18 @@ async def delete_user(
         details=f"Deleted user {user.email or user.display_name} ({user_id})",
     )
 
-    # Manually delete related records
-    # Master key challenges
-    result = await db.execute(
-        select(MasterKeyChallenge).where(MasterKeyChallenge.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Master key verifier
-    result = await db.execute(
-        select(MasterKeyVerifier).where(MasterKeyVerifier.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Login records
-    result = await db.execute(select(LoginRecord).where(LoginRecord.user_id == user_id))
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Refresh tokens
-    from app.models.user import RefreshToken
-
-    result = await db.execute(
-        select(RefreshToken).where(RefreshToken.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Telegram link codes
-    from app.models.user import TelegramLinkCode
-
-    result = await db.execute(
-        select(TelegramLinkCode).where(TelegramLinkCode.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Crypto identity
-    result = await db.execute(
-        select(CryptoIdentity).where(CryptoIdentity.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Friend requests (as from or to)
-    result = await db.execute(
-        select(FriendRequest).where(
-            (FriendRequest.from_user_id == user_id)
-            | (FriendRequest.to_user_id == user_id)
-        )
-    )
-    friend_requests = result.scalars().all()
-    friend_request_ids = [fr.friend_request_id for fr in friend_requests]
-
-    # Delete handshake messages and wrapped pending keys referencing these
-    # friend requests first.
-    if friend_request_ids:
-        await db.execute(
-            delete(HandshakeMessage).where(
-                HandshakeMessage.friend_request_id.in_(friend_request_ids)
-            )
-        )
-        await db.execute(
-            delete(PendingHandshakeKey).where(
-                PendingHandshakeKey.friend_request_id.in_(friend_request_ids)
-            )
-        )
-
-    for item in friend_requests:
-        await db.delete(item)
-
-    # Friendships
-    result = await db.execute(
-        select(Friendship).where(
-            (Friendship.user1_id == user_id) | (Friendship.user2_id == user_id)
-        )
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # OAuth accounts
-    from app.models.user import OAuthAccount
-
-    result = await db.execute(
-        select(OAuthAccount).where(OAuthAccount.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Passkey key envelopes (must go before credentials/users)
-    from app.models.user import (
-        PasskeyCredential,
-        PasskeyKeyEnvelope,
-        RecoveryKeyEnvelope,
-    )
-
-    result = await db.execute(
-        select(PasskeyKeyEnvelope).where(PasskeyKeyEnvelope.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Recovery passphrase envelope
-    result = await db.execute(
-        select(RecoveryKeyEnvelope).where(RecoveryKeyEnvelope.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Passkey credentials
-    result = await db.execute(
-        select(PasskeyCredential).where(PasskeyCredential.user_id == user_id)
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Friend secrets (both as user_id and friend_user_id)
-    from app.models.crypto import FriendSecret
-
-    result = await db.execute(
-        select(FriendSecret).where(
-            (FriendSecret.user_id == user_id) | (FriendSecret.friend_user_id == user_id)
-        )
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Shares (both as from_user and to_user)
-    from app.models.entry import Share
-
-    result = await db.execute(
-        select(Share).where(
-            (Share.from_user_id == user_id) | (Share.to_user_id == user_id)
-        )
-    )
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Also delete shares that reference this user's entries
-    # (e.g. another user shares this user's entry with someone else)
-    # Use a direct DELETE statement (not ORM delete) so it executes immediately,
-    # avoiding the FK violation: the entries are also pending deletion and a
-    # subquery would see zero matching rows at flush time.
-    await db.execute(
-        delete(Share).where(
-            Share.entry_id.in_(select(Entry.entry_id).where(Entry.user_id == user_id))
-        )
-    )
-
-    # Delete S3 objects (both from S3 bucket and database records)
+    # Delete S3 objects before removing DB rows (best-effort; S3 failure must
+    # not block account deletion).
     s3_client = get_s3_client()
     result = await db.execute(select(ObjectMeta).where(ObjectMeta.user_id == user_id))
-    objects = result.scalars().all()
-    for obj in objects:
+    for obj in result.scalars().all():
         try:
             object_key = f"{user_id}/{obj.object_id}"
             s3_client.delete_object(Bucket=settings.S3_BUCKET_NAME, Key=object_key)
         except Exception:
             pass  # Best-effort deletion; don't block user deletion if S3 fails
-        await db.delete(obj)
 
-    # Entries
-    result = await db.execute(select(Entry).where(Entry.user_id == user_id))
-    for item in result.scalars().all():
-        await db.delete(item)
-
-    # Finally delete the user
+    # All dependent rows cascade at the database level (ON DELETE CASCADE).
     await db.delete(user)
     await db.commit()
 

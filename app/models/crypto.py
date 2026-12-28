@@ -18,7 +18,9 @@ class CryptoIdentity(Base):
     __table_args__ = (UniqueConstraint("user_id", name="uq_crypto_identity_user"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
     identity_version: Mapped[int] = mapped_column(Integer)
     signing_public_key_b64: Mapped[str] = mapped_column(String)
     key_agreement_public_key_b64: Mapped[str] = mapped_column(String)
@@ -44,8 +46,12 @@ class FriendSecret(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
-    friend_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    friend_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
     # Wrapped shared secret envelope fields
     ciphertext_b64: Mapped[str] = mapped_column(Text)
     alg: Mapped[str] = mapped_column(String(50))
@@ -63,8 +69,12 @@ class FriendRequest(Base):
     friend_request_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=uuid.uuid4
     )
-    from_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
-    to_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    from_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    to_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
     status: Mapped[str] = mapped_column(
         String(50)
     )  # pending, active, rejected, cancelled
@@ -80,9 +90,11 @@ class HandshakeMessage(Base):
         Uuid, primary_key=True, default=uuid.uuid4
     )
     friend_request_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("friend_requests.friend_request_id")
+        ForeignKey("friend_requests.friend_request_id", ondelete="CASCADE")
     )
-    sender_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    sender_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
     type: Mapped[str] = mapped_column(String(50))
     sender_identity_version: Mapped[int] = mapped_column(Integer)
     # The sender's ephemeral X25519 public key. In handshake-v3 the initiator
@@ -140,8 +152,12 @@ class Friendship(Base):
     friendship_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=uuid.uuid4
     )
-    user1_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
-    user2_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    user1_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    user2_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

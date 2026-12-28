@@ -33,7 +33,9 @@ class ObjectMeta(Base):
     object_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=uuid.uuid4
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
     kind: Mapped[str] = mapped_column(String(50))  # text_json, image
     content_type: Mapped[str] = mapped_column(String(100))
     byte_size: Mapped[int] = mapped_column(Integer)
@@ -76,7 +78,9 @@ class Tag(Base):
     __tablename__ = "tags"
 
     tag_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
     name: Mapped[str] = mapped_column(String(50))
     normalized_name: Mapped[str] = mapped_column(String(50))
     created_at: Mapped[datetime] = mapped_column(
@@ -96,7 +100,9 @@ class Entry(Base):
     entry_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=uuid.uuid4
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
     title: Mapped[str] = mapped_column(String(1024))
     starred: Mapped[bool] = mapped_column(Boolean, default=False)
     occurred_on: Mapped[date] = mapped_column(Date)
@@ -142,9 +148,15 @@ class Share(Base):
     share_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=uuid.uuid4
     )
-    entry_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("entries.entry_id"))
-    from_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
-    to_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
+    entry_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("entries.entry_id", ondelete="CASCADE")
+    )
+    from_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    to_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
 
     key_ciphertext: Mapped[str] = mapped_column(String)
     key_alg: Mapped[str] = mapped_column(String(50))
