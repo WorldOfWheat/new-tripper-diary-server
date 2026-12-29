@@ -406,15 +406,20 @@ async def get_entry_share_key(
             detail="Use your master key to decrypt your own entries",
         )
 
-    # Case 1: Direct share record
+    # Case 1: Direct share record. Older clients/edits may have left multiple
+    # active rows for the same (entry, recipient) pair; the newest row wraps the
+    # current entry key, so pick it without requiring a single result.
     result = await db.execute(
-        select(Share).where(
+        select(Share)
+        .where(
             Share.entry_id == entry_id,
             Share.to_user_id == current_user.id,
             Share.revoked_at.is_(None),
         )
+        .order_by(Share.created_at.desc(), Share.share_id.desc())
+        .limit(1)
     )
-    share = result.scalar_one_or_none()
+    share = result.scalars().first()
     if share:
         return ShareKeyResponse(
             entry_key_wrapped_for_recipient=schemas.CipherEnvelope(

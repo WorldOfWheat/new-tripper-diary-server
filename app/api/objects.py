@@ -123,13 +123,15 @@ async def _can_access_entry(
         if result.scalars().first():
             return True
     result = await db.execute(
-        select(Share).where(
+        select(Share.share_id)
+        .where(
             Share.entry_id == entry.entry_id,
             Share.to_user_id == current_user_id,
             Share.revoked_at.is_(None),
         )
+        .limit(1)
     )
-    if result.scalar_one_or_none():
+    if result.first() is not None:
         return True
     return False
 
