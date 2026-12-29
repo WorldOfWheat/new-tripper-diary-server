@@ -155,7 +155,20 @@ def _mock_github_exchange(code: str, redirect_uri: str) -> dict:
 @pytest.fixture(autouse=True)
 def _patch_global_settings():
     """Automatically patch settings and functions so tests don't hit real services."""
+    from app.core import audit_logger as _audit_logger
+
+    # Never write to the operator audit log configured in a developer .env.
+    _audit_logger._logger = None
+    _audit_logger._last_hash = None
+
     with (
+        patch("app.core.config.settings.AUDIT_LOG_PATH", ""),
+        patch(
+            "app.core.config.settings.TELEGRAM_BOT_TOKEN",
+            "123456:ci-dummy-token",
+        ),
+        patch("app.core.config.settings.TELEGRAM_BOT_USERNAME", "ci_test_bot"),
+        patch("app.core.config.settings.TELEGRAM_WEBHOOK_SECRET", ""),
         patch("app.core.config.settings.GOOGLE_CLIENT_ID", "test-google-client-id"),
         patch(
             "app.core.config.settings.GOOGLE_CLIENT_SECRET", "test-google-client-secret"
@@ -184,3 +197,6 @@ def _patch_global_settings():
         ),
     ):
         yield
+
+    _audit_logger._logger = None
+    _audit_logger._last_hash = None
